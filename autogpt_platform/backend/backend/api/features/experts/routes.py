@@ -63,7 +63,7 @@ from backend.copilot.tools.e2b_sandbox import SandboxOwner, kill_expert_sandbox
 from backend.copilot.tools.skills import SkillVersionConflictError, SkillWriteLockError
 from backend.data.entitlement import enforce_payment_paywall
 from backend.util.background import spawn_background_task
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.sandbox_limits import SandboxLimitError
 
@@ -783,6 +783,35 @@ async def get_expert_detach_preview(
     if expert is None:
         raise fastapi.HTTPException(status_code=404, detail="Expert not found")
     return await scheduling.get_detach_preview(user_id, expert_id)
+
+
+@router.post(
+    "/{expert_id}/schedules/{schedule_id}/resume",
+    dependencies=[Depends(enforce_payment_paywall)],
+    operation_id="resume_expert_workflow_schedule",
+    status_code=204,
+    responses={
+        404: {"description": "Expert or schedule not found"},
+        409: {"description": "The expert's schedules are paused"},
+    },
+)
+async def resume_expert_workflow_schedule(
+    expert_id: str,
+    schedule_id: str,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> None:
+    """Resume one paused workflow without resetting the expert's budget."""
+    expert = await experts_db.get_expert(user_id, expert_id)
+    if expert is None:
+        raise fastapi.HTTPException(status_code=404, detail="Expert not found")
+    if expert.schedules_paused_at is not None:
+        raise fastapi.HTTPException(
+            status_code=409, detail="The expert's schedules are paused"
+        )
+    try:
+        await scheduling.resume_expert_workflow_schedule(user_id, expert, schedule_id)
+    except (NotFoundError, NotAuthorizedError) as e:
+        raise fastapi.HTTPException(status_code=404, detail="Schedule not found") from e
 
 
 @router.post(

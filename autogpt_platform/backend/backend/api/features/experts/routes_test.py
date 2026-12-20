@@ -122,6 +122,66 @@ def _make_raised_expert(
     )
 
 
+@pytest.mark.parametrize(
+    "job_expert, linked, expected",
+    [
+        ("expert-1", False, 204),
+        (None, True, 204),  # Early schedules only have the workflow link.
+        (None, False, 404),
+        ("other-expert", True, 404),
+    ],
+)
+def test_resume_one_expert_schedule(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    job_expert: str | None,
+    linked: bool,
+    expected: int,
+):
+    expert = _make_expert(
+        workflows=[_make_workflow_ref(schedule_id="morning" if linked else None)]
+    )
+    get_expert = mocker.patch.object(experts_db, "get_expert", return_value=expert)
+    scheduler = AsyncMock()
+    scheduler.get_graph_execution_schedule.return_value = SimpleNamespace(
+        expert_id=job_expert, cron="0 9 * * *", next_run_time=""
+    )
+    mocker.patch(
+        "backend.api.features.experts.scheduling.get_scheduler_client",
+        return_value=scheduler,
+    )
+
+    response = client.post("/experts/expert-1/schedules/morning/resume")
+
+    assert response.status_code == expected
+    get_expert.assert_awaited_once_with(test_user_id, "expert-1")
+    scheduler.get_graph_execution_schedule.assert_awaited_once_with(
+        "morning", user_id=test_user_id
+    )
+    if expected == 204:
+        scheduler.resume_schedule.assert_awaited_once_with(
+            "morning", user_id=test_user_id
+        )
+    else:
+        scheduler.resume_schedule.assert_not_awaited()
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_resume_one_schedule_requires_an_active_expert(
+    mocker: pytest_mock.MockerFixture, missing: bool
+):
+    expert = None if missing else _make_expert(schedules_paused_at=datetime.now(UTC))
+    mocker.patch.object(experts_db, "get_expert", return_value=expert)
+    scheduler = mocker.patch(
+        "backend.api.features.experts.scheduling.get_scheduler_client"
+    )
+
+    response = client.post("/experts/expert-1/schedules/morning/resume")
+
+    assert response.status_code == (404 if missing else 409)
+    scheduler.assert_not_called()
+
+
 # ─── List templates ────────────────────────────────────────────────────
 
 
