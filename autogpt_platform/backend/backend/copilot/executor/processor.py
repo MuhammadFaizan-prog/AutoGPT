@@ -1294,23 +1294,32 @@ class CoPilotProcessor:
                 except Exception as finish_err:
                     log.error(f"Failed to save background completion: {finish_err}")
                 try:
-                    await deferred.finish(
+                    stopped = (
+                        cancel.is_set()
+                        and error_msg == stream_registry.CANCELLED_MESSAGE
+                    )
+                    completed = await deferred.finish(
                         stream_registry.mark_session_completed(
                             entry.session_id,
                             error_message=error_msg,
                             error_code=error_code,
-                            skip_error_publish=(
-                                cancel.is_set()
-                                and error_msg == stream_registry.CANCELLED_MESSAGE
-                            ),
+                            skip_error_publish=stopped,
                             turn_id=entry.turn_id,
                             # A turn that failed before its session loaded
                             # has only the entry to go by.
                             turn_origin=turn.origin or turn_origin(entry),
                         )
                     )
+                    # The Stop timeout can win the terminal transition while
+                    # the engine is still saving the partial answer in aclose.
+                    if stopped and completed is False:
+                        await deferred.finish(
+                            stream_registry.notify_stopped_turn_saved(
+                                entry.session_id, entry.turn_id
+                            )
+                        )
                 except Exception as mark_err:
-                    log.error(f"Failed to mark session completed: {mark_err}")
+                    log.error(f"Failed to complete or refresh session: {mark_err}")
                 finally:
                     try:
                         # After the turn is marked done, so the owner never

@@ -19,7 +19,7 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
     if (!runtime) return;
     const chat = runtime;
     function onNotification(notification: WebSocketNotification) {
-      if (endsTurnIn(notification, chat.sessionId)) chat.rereadIfIdle();
+      if (needsReread(notification, chat.sessionId)) chat.rereadIfIdle();
     }
     const detachMessage = api.onWebSocketMessage(
       "notification",
@@ -33,10 +33,15 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
   }, [api, runtime]);
 }
 
-function endsTurnIn(notification: WebSocketNotification, sessionId: string) {
+function needsReread(notification: WebSocketNotification, sessionId: string) {
+  if (!("session_id" in notification) || notification.session_id !== sessionId) {
+    return false;
+  }
+  // A slow Stop can finish the stream before the partial answer is saved.
   return (
-    notification.type === "copilot_completion" &&
-    notification.event === "session_completed" &&
-    (notification as Record<string, unknown>).session_id === sessionId
+    (notification.type === "copilot_completion" &&
+      notification.event === "session_completed") ||
+    (notification.type === "copilot_refresh" &&
+      notification.event === "stopped_turn_saved")
   );
 }

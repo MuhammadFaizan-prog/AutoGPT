@@ -162,3 +162,8 @@ class CopilotCompletionPayload(NotificationPayload):
     # What started the turn (`turn_tracing.turn_origin`): "chat" when someone
     # sent a message. None when the path that ended the turn did not know.
     turn_origin: str | None = None
+
+
+class CopilotRefreshPayload(NotificationPayload):
+    session_id: str
+    turn_id: str
