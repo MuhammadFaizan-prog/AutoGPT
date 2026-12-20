@@ -4273,7 +4273,7 @@ class TestStampPostHogTrace:
             ),
             (
                 "stamp_turn_trace_id(session.messages, turn_start)",
-                "            await upsert_chat_session(session)\n",
+                "await save_final_turn(upsert_chat_session(session)",
             ),
         ]
         for stamp, save in pairs:

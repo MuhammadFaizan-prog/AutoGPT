@@ -97,6 +97,7 @@ from backend.copilot.tool_display import tool_calls_for_provider
 from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
+from backend.copilot.turn_save import TurnSaved, save_final_turn
 from backend.data.db_accessors import chat_db
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
@@ -5377,6 +5378,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     turn_start: int | None = None,
     continued_pending: list[PendingMessage] | None = None,
     stand_in_model_url: str | None = None,
+    on_turn_saved: TurnSaved | None = None,
     **_kwargs: Any,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     # Pyright's complexity heuristic bails on this ~1500 LoC function (retry
@@ -7499,7 +7501,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 turn_segment,
             )
             try:
-                await asyncio.shield(upsert_chat_session(session))
+                await save_final_turn(
+                    upsert_chat_session(session), on_turn_saved, shield=True
+                )
                 logger.info(
                     "%s Session persisted in finally with %d messages",
                     log_prefix,
@@ -7818,6 +7822,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     # scripted model; dropping this would hand it to the
                     # deployment's provider.
                     stand_in_model_url=stand_in_model_url,
+                    on_turn_saved=on_turn_saved,
                 ):
                     if _first_auto_event:
                         _first_auto_event = False

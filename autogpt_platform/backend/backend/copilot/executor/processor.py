@@ -1172,6 +1172,15 @@ class CoPilotProcessor:
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
+
+            async def on_turn_saved() -> None:
+                # Stop's timeout can close the turn while the engine is still
+                # saving. Only the final write knows when its rows are readable.
+                if cancel.is_set():
+                    await stream_registry.notify_stopped_turn_saved(
+                        entry.session_id, entry.turn_id
+                    )
+
             raw_stream = stream_fn(
                 session_id=entry.session_id,
                 message=entry.message or None,
@@ -1194,6 +1203,7 @@ class CoPilotProcessor:
                 ),
                 credential_lease=credential_lease,
                 session=session,
+                on_turn_saved=on_turn_saved,
             )
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
@@ -1294,32 +1304,23 @@ class CoPilotProcessor:
                 except Exception as finish_err:
                     log.error(f"Failed to save background completion: {finish_err}")
                 try:
-                    stopped = (
-                        cancel.is_set()
-                        and error_msg == stream_registry.CANCELLED_MESSAGE
-                    )
-                    completed = await deferred.finish(
+                    await deferred.finish(
                         stream_registry.mark_session_completed(
                             entry.session_id,
                             error_message=error_msg,
                             error_code=error_code,
-                            skip_error_publish=stopped,
+                            skip_error_publish=(
+                                cancel.is_set()
+                                and error_msg == stream_registry.CANCELLED_MESSAGE
+                            ),
                             turn_id=entry.turn_id,
                             # A turn that failed before its session loaded
                             # has only the entry to go by.
                             turn_origin=turn.origin or turn_origin(entry),
                         )
                     )
-                    # The Stop timeout can win the terminal transition while
-                    # the engine is still saving the partial answer in aclose.
-                    if stopped and completed is False:
-                        await deferred.finish(
-                            stream_registry.notify_stopped_turn_saved(
-                                entry.session_id, entry.turn_id
-                            )
-                        )
                 except Exception as mark_err:
-                    log.error(f"Failed to complete or refresh session: {mark_err}")
+                    log.error(f"Failed to mark session completed: {mark_err}")
                 finally:
                     try:
                         # After the turn is marked done, so the owner never

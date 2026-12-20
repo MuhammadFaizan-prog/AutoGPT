@@ -226,6 +226,7 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.copilot.turn_save import TurnSaved, save_final_turn
 from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
@@ -2090,6 +2091,7 @@ async def stream_chat_completion_baseline(
     organization_id: str | None = None,
     team_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
+    on_turn_saved: TurnSaved | None = None,
     **_kwargs: Any,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """Baseline LLM with tool calling via OpenAI-compatible API.
@@ -3603,7 +3605,7 @@ async def stream_chat_completion_baseline(
             )
         stamp_turn_trace_id(session.messages, turn_start)
         try:
-            await upsert_chat_session(session)
+            await save_final_turn(upsert_chat_session(session), on_turn_saved)
             final_checkpoint = turn_checkpoint(session.messages, turn_start)
         except Exception as persist_err:
             logger.error("[Baseline] Failed to persist session: %s", persist_err)

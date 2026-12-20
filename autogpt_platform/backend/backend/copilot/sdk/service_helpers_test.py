@@ -2584,5 +2584,5 @@ class TestStampPostHogTrace:
         stamped_at = src.index(
             "stamp_turn_trace_id(session.messages, pre_turn_message_count)"
         )
-        saved_at = src.index("await asyncio.shield(upsert_chat_session(session))")
+        saved_at = src.index("upsert_chat_session(session), on_turn_saved, shield=True")
         assert stamped_at < saved_at

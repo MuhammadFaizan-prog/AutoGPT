@@ -75,6 +75,7 @@ from backend.copilot.tree import TurnEnvelope
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.copilot.trial_reads import SharedTrialReads, trial_reads_shared
 from backend.copilot.turn_pause import TurnPause
+from backend.copilot.turn_save import save_final_turn
 from backend.copilot.turn_tracing import TurnTrace
 from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data.model import OAuth2Credentials
@@ -665,59 +666,72 @@ class TestExecuteAsyncAclose:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("cancelled", "current_turn", "should_refresh"),
+        ("cancelled", "current_turn", "status", "should_refresh"),
         [
-            (True, "turn-1", True),
-            (True, "turn-2", False),
-            (False, "turn-1", False),
+            (True, "turn-1", "failed", True),
+            (True, "turn-2", "failed", False),
+            (True, "turn-1", "running", False),
+            (False, "turn-1", "failed", False),
         ],
     )
-    async def test_only_a_late_stop_refreshes_the_same_turn_after_close(
-        self, cancelled: bool, current_turn: str, should_refresh: bool
+    async def test_only_a_late_stop_refreshes_the_same_turn_after_save(
+        self, cancelled: bool, current_turn: str, status: str, should_refresh: bool
     ) -> None:
-        published = _TrackedStream(events=[MagicMock()])
+        order: list[str] = []
+
+        async def save() -> None:
+            order.append("saved")
+
+        async def deliver_refresh(event, channel) -> None:
+            order.append("refresh")
+
+        class SavingStream(_TrackedStream):
+            async def aclose(self) -> None:
+                await save_final_turn(save(), engine.call_args.kwargs["on_turn_saved"])
+                await super().aclose()
+
+        published = SavingStream(events=[MagicMock()])
         cancel = threading.Event()
         if cancelled:
             cancel.set()
-        # The Stop timeout already finished the turn before the engine closed.
         redis = AsyncMock()
         redis.hgetall.return_value = {
             "turn_id": current_turn,
             "user_id": "user-1",
-            "status": "failed",
+            "status": status,
         }
-        closed_at_delivery = []
-
-        async def record_close_state(event, channel):
-            closed_at_delivery.append(published.aclose_called)
-
         patches = self._patches(published)
         with (
             patches[0],
-            patches[1],
+            patches[1] as engine,
             patches[2],
+            patches[3] as mark,
             patches[4],
             patch.object(stream_registry, "get_redis_async", return_value=redis),
-            patch.object(stream_registry, "hash_compare_and_set", return_value=False),
             patch.object(stream_registry, "publish_chunk") as chunk,
             patch.object(
                 stream_registry._notification_bus,
                 "publish_event",
-                side_effect=record_close_state,
+                side_effect=deliver_refresh,
             ) as deliver,
         ):
+            mark.return_value = status == "running"
             await CoPilotProcessor()._execute_async(
                 _make_entry(), cancel, MagicMock(), _make_log()
             )
 
         assert published.aclose_called
-        chunk.assert_not_awaited()
+        # The processor publishes its setup status before it starts the engine.
+        chunk.assert_awaited_once()
+        assert isinstance(chunk.await_args.args[1], StreamStatus)
+        mark.assert_awaited_once()
         redis.delete.assert_not_awaited()
         if not should_refresh:
             deliver.assert_not_awaited()
+            assert order == ["saved"]
             return
         deliver.assert_awaited_once()
-        assert closed_at_delivery == [True]
+        assert order == ["saved", "refresh"]
         event, channel = deliver.await_args.args
         assert channel == event.user_id == "user-1"
         assert event.payload.model_dump() == {

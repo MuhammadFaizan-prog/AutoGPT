@@ -34,7 +34,10 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
 }
 
 function needsReread(notification: WebSocketNotification, sessionId: string) {
-  if (!("session_id" in notification) || notification.session_id !== sessionId) {
+  if (
+    !("session_id" in notification) ||
+    notification.session_id !== sessionId
+  ) {
     return false;
   }
   // A slow Stop can finish the stream before the partial answer is saved.

@@ -55,10 +55,18 @@ async def test_cancelled_stream_persists_named_calls_and_completed_sibling(
     monkeypatch.setattr(service, "execute_tool", AsyncMock(side_effect=execute))
     completed = asyncio.Event()
     names: dict[str, str] = {}
+    visible_at_refresh: list[list[ChatSession]] = []
+
+    async def on_turn_saved() -> None:
+        visible_at_refresh.append(list(baseline_io))
 
     async def consume() -> None:
         async for event in service.stream_chat_completion_baseline(
-            session.session_id, user_id="user-1", session=session, is_user_message=False
+            session.session_id,
+            user_id="user-1",
+            session=session,
+            is_user_message=False,
+            on_turn_saved=on_turn_saved,
         ):
             if isinstance(event, StreamToolDisplayAvailable):
                 names[event.data.toolCallId] = event.data.displayName
@@ -84,6 +92,7 @@ async def test_cancelled_stream_persists_named_calls_and_completed_sibling(
     assert interrupted.is_set()
     provider_stream.close.assert_awaited_once()
     [persisted] = baseline_io
+    assert visible_at_refresh == [[persisted]]
     assert [message.role for message in persisted.messages] == [
         "user",
         "assistant",
