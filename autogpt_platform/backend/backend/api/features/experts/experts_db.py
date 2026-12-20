@@ -144,6 +144,7 @@ from backend.data.expert_spend import (
     spend_now,
     window_end,
 )
+from backend.data.expert_workflow_lock import workflow_trigger_lock
 from backend.data.onboarding import complete_onboarding_step
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.user import get_user_by_id
@@ -2717,13 +2718,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     if row is None:
         raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
 
-    # The uncommitted delete locks this installation against a simultaneous
-    # resume. Commit only after the sweep: an interruption leaves the link
-    # available for retry and a reinstall cannot race the old cleanup.
-    async with transaction() as tx:
-        removed = await tx.expertworkflow.delete(where={"id": row.id})
-        if removed is None:
-            raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
+    async with workflow_trigger_lock(row.id) as lock:
         if row.scheduleId:
             await scheduling.delete_workflow_schedule(
                 row.scheduleId, user_id, expert_id
@@ -2736,6 +2731,9 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                 row.LibraryAgent.agentGraphId,
                 except_schedule_id=row.scheduleId,
             )
+        if not await lock.refresh():
+            raise ConflictError("Workflow removal was interrupted. Please retry.")
+        await prisma.models.ExpertWorkflow.prisma().delete(where={"id": row.id})
     return stopped
 
 

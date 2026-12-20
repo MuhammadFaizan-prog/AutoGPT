@@ -24,7 +24,6 @@ from backend.api.features.experts.errors import (
 from backend.api.features.experts.models import Expert, ExpertDetachPreview
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
-from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_spend import (
     SpendWindow,
     get_reset_count,
@@ -38,7 +37,7 @@ from backend.data.expert_spend import (
 from backend.data.model import CredentialsMetaInput
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoundError
+from backend.util.exceptions import ExpertRunPausedError, NotFoundError
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -481,33 +480,10 @@ async def resume_expert_workflow_schedule(
     if workflow is None:
         raise NotFoundError("Schedule not found")
 
-    # Lock the exact installation, hire and library entry until the scheduler
-    # has checked and resumed the selected job. If removal wins the lock we
-    # cannot arm the job, even if the same workflow was installed again.
-    async with transaction() as tx:
-        active = await query_raw_with_schema(
-            """
-            SELECT w.id
-            FROM {schema_prefix}"ExpertWorkflow" w
-            JOIN {schema_prefix}"Expert" e ON e.id = w."expertId"
-            JOIN {schema_prefix}"LibraryAgent" a ON a.id = w."libraryAgentId"
-            WHERE w.id = $1 AND e.id = $2 AND e."ownerUserId" = $3
-              AND NOT e."isArchived" AND NOT e."isTemplate"
-              AND e.visibility = 'PRIVATE' AND e."schedulesPausedAt" IS NULL
-              AND a."agentGraphId" = $4 AND NOT a."isDeleted"
-            FOR SHARE OF w, e, a
-            """,
-            workflow.id,
-            expert.id,
-            user_id,
-            job.graph_id,
-            client=tx,
-        )
-        if not active:
-            raise ConflictError("This workflow is no longer active on the expert.")
-        await scheduler.resume_schedule(
-            schedule_id, user_id=user_id, expected_graph=job
-        )
+    # A distinct RPC fails closed on schedulers that predate this guard.
+    await scheduler.resume_expert_schedule(
+        user_id=user_id, workflow_id=workflow.id, expected_graph=job
+    )
 
 
 async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> bool:

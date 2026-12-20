@@ -1,6 +1,5 @@
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import prisma.models
 import pytest
@@ -10,11 +9,13 @@ from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.util.exceptions import NotFoundError
 
 
-@asynccontextmanager
-async def _removal_transaction(workflows):
-    workflows.committed = False
-    yield SimpleNamespace(expertworkflow=workflows)
-    workflows.committed = True
+@pytest.fixture(autouse=True)
+def trigger_lock(mocker):
+    context = MagicMock()
+    context.__aenter__.return_value.refresh = AsyncMock(return_value=True)
+    return mocker.patch.object(
+        experts_db, "workflow_trigger_lock", return_value=context
+    )
 
 
 @pytest.mark.asyncio
@@ -41,11 +42,6 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
     )
     scheduler = SimpleNamespace(delete_schedule=AsyncMock(side_effect=outcomes))
     with (
-        patch.object(
-            experts_db,
-            "transaction",
-            return_value=_removal_transaction(workflow_client),
-        ),
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
@@ -67,10 +63,10 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
     )
     assert scheduler.delete_schedule.await_count == len(outcomes)
     scheduler.delete_schedule.assert_awaited_with("schedule-1", user_id="owner-1")
-    # The deletion is staged inside the transaction. Cleanup failures
-    # propagate out of the context and roll it back.
-    workflow_client.delete.assert_awaited_once_with(where={"id": "workflow-1"})
-    assert workflow_client.committed is deleted
+    if deleted:
+        workflow_client.delete.assert_awaited_once_with(where={"id": "workflow-1"})
+    else:
+        workflow_client.delete.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -126,11 +122,6 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself():
         ),
     )
     with (
-        patch.object(
-            experts_db,
-            "transaction",
-            return_value=_removal_transaction(workflow_client),
-        ),
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
@@ -180,11 +171,6 @@ async def test_a_nameless_schedule_is_reported_by_id_not_as_none():
         ),
     )
     with (
-        patch.object(
-            experts_db,
-            "transaction",
-            return_value=_removal_transaction(workflow_client),
-        ),
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
