@@ -37,7 +37,7 @@ from backend.data.expert_spend import (
 from backend.data.model import CredentialsMetaInput
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import ExpertRunPausedError, NotFoundError
+from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoundError
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -352,23 +352,12 @@ async def detach_expert_triggers(user_id: str, expert_id: str) -> None:
             )
 
 
-async def suspend_workflow_triggers(
+async def suspend_workflow_presets(
     user_id: str,
     expert_id: str,
     graph_id: str,
-    *,
-    except_schedule_id: str | None = None,
 ) -> list[str]:
-    """Stop the expert's remaining triggers for *graph_id*, and name them.
-
-    ``ExpertWorkflow.scheduleId`` records only the install-time schedule. A cron
-    the expert made through ``run_agent`` and a webhook preset it set up are
-    stored separately, so without this an uninstalled workflow keeps firing
-    under the expert's attribution and spending the owner's money. Paused
-    rather than deleted, because a schedule the user made themselves is theirs
-    to keep.
-    """
-    stopped: list[str] = []
+    """Deactivate the expert's webhook presets before unlinking the workflow."""
     presets = await prisma.models.AgentPreset.prisma().find_many(
         where={
             "expertId": expert_id,
@@ -389,8 +378,22 @@ async def suspend_workflow_triggers(
             },
             data={"isActive": False},
         )
-        stopped.extend(p.name for p in presets)
+    return [p.name for p in presets]
 
+
+async def suspend_workflow_schedules(
+    user_id: str,
+    expert_id: str,
+    graph_id: str,
+    *,
+    except_schedule_id: str | None = None,
+) -> list[str]:
+    """Pause the remaining crons, including those created through ``run_agent``.
+
+    ``ExpertWorkflow.scheduleId`` records only the install-time schedule. Other
+    schedules belong to the user and must survive uninstall without firing.
+    """
+    stopped: list[str] = []
     try:
         scheduler = get_scheduler_client()
         schedules = await _get_expert_schedules(user_id, expert_id)
@@ -474,21 +477,49 @@ async def resume_expert_workflow_schedule(
     """Resume only the workflow the owner chose, even for an unmarked pause."""
     scheduler = get_scheduler_client()
     job = await scheduler.get_graph_execution_schedule(schedule_id, user_id=user_id)
-    if not job or not job.cron:
+    # A link alone cannot give a job the expert's runtime budget or grants.
+    # Conversely, uninstall keeps attributed schedules but stops their runs.
+    if (
+        not job
+        or not job.cron
+        or job.expert_id != expert.id
+        or not any(w.graph_id == job.graph_id for w in expert.workflows)
+    ):
         raise NotFoundError("Schedule not found")
 
-    # Older jobs only carry the link from the installed workflow. Never let
-    # that fallback override a job's explicit assignment to another expert.
-    if job.expert_id is None:
-        belongs = any(w.schedule_id == schedule_id for w in expert.workflows)
-    else:
-        belongs = job.expert_id == expert.id
-    if not belongs:
-        raise NotFoundError("Schedule not found")
+    if not await scheduler.resume_schedule(
+        schedule_id, user_id=user_id, expected_graph=job
+    ):
+        return  # A second click for a running schedule is a no-op.
 
-    # The scheduler checks ownership and the paused state under the job lock.
-    # A second click for an already running job is a no-op.
-    await scheduler.resume_schedule(schedule_id, user_id=user_id)
+    # An archive, budget pause or uninstall can race the scheduler RPC. Undo
+    # only our own resume if the workflow no longer belongs to an active hire.
+    active = None
+    try:
+        active = await prisma.models.ExpertWorkflow.prisma().find_first(
+            where={
+                "expertId": expert.id,
+                "Expert": {
+                    "is": {
+                        "ownerUserId": user_id,
+                        "isArchived": False,
+                        "isTemplate": False,
+                        "visibility": ResourceVisibility.PRIVATE,
+                        "schedulesPausedAt": None,
+                    }
+                },
+                "LibraryAgent": {
+                    "is": {"agentGraphId": job.graph_id, "isDeleted": False}
+                },
+            }
+        )
+    finally:
+        if active is None:
+            await scheduler.pause_schedule(
+                schedule_id, user_id=user_id, expected_graph=job
+            )
+    if active is None:
+        raise ConflictError("This workflow is no longer active on the expert.")
 
 
 async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> bool:

@@ -1,3 +1,8 @@
+import { useGetExpert } from "@/app/api/__generated__/endpoints/experts/experts";
+import {
+  getGetExpertMockHandler,
+  getGetExpertResponseMock,
+} from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
@@ -22,23 +27,44 @@ const morning: GraphExecutionJobInfo = {
 };
 const running = { ...morning, next_run_time: "2099-01-01T09:00:00Z" };
 const weekly = { ...morning, id: "weekly", name: "Weekly digest" };
+const expert = getGetExpertResponseMock({
+  id: "expert-1",
+  schedules_paused_at: null,
+  workflows: [
+    {
+      id: "workflow-1",
+      graph_id: morning.graph_id,
+      library_agent_id: "library-1",
+      store_listing_version_id: null,
+      schedule_id: morning.id,
+      name: "Report",
+      description: null,
+    },
+  ],
+});
 const resumePath =
   "/api/proxy/api/experts/:expertId/schedules/:scheduleId/resume";
 
 function ScheduleList() {
   const { data } = useGetV1ListExecutionSchedulesForAUser();
-  return <PausedSchedules expertID="expert-1" schedules={okData(data) ?? []} />;
+  return <PausedSchedules expert={expert} schedules={okData(data) ?? []} />;
 }
 
 test("only paused recurring workflows get a resume action", () => {
   const { rerender } = render(
-    <PausedSchedules expertID="expert-1" schedules={[]} />,
+    <PausedSchedules expert={expert} schedules={[]} />,
   );
   expect(screen.queryByRole("list")).toBeNull();
   rerender(
     <PausedSchedules
-      expertID="expert-1"
-      schedules={[running, { ...weekly, cron: "" }]}
+      expert={expert}
+      schedules={[
+        running,
+        { ...weekly, cron: "" },
+        { ...morning, expert_id: null },
+        { ...morning, expert_id: "someone-else" },
+        { ...weekly, graph_id: "removed" },
+      ]}
     />,
   );
   expect(screen.queryByRole("list")).toBeNull();
@@ -71,19 +97,44 @@ test("resuming a named schedule refreshes the list and leaves the other one paus
   ).toBeDefined();
 });
 
+function ExpertSchedules() {
+  const { data } = useGetExpert(expert.id);
+  const current = okData(data);
+  if (!current || current.schedules_paused_at) return null;
+  return <PausedSchedules expert={current} schedules={[morning]} />;
+}
+
+test("a concurrent budget pause replaces the stale resume action", async () => {
+  const user = userEvent.setup();
+  server.use(
+    getGetExpertMockHandler(expert),
+    http.post(resumePath, () => {
+      server.use(
+        getGetExpertMockHandler({
+          ...expert,
+          schedules_paused_at: "2026-05-01T09:00:00Z",
+        }),
+      );
+      return HttpResponse.json({ detail: "Schedules paused" }, { status: 409 });
+    }),
+  );
+  render(<ExpertSchedules />);
+  await user.click(
+    await screen.findByRole("button", { name: "Resume Morning report" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("list")).toBeNull());
+});
+
 test("a failed resume keeps the choice available for a retry", async () => {
   const user = userEvent.setup();
   let attempts = 0;
   server.use(
     http.post(resumePath, () => {
       attempts++;
-      return HttpResponse.json(
-        { detail: "Schedule is paused" },
-        { status: 409 },
-      );
+      return HttpResponse.json({ detail: "Try again" }, { status: 503 });
     }),
   );
-  render(<PausedSchedules expertID="expert-1" schedules={[morning]} />);
+  render(<PausedSchedules expert={expert} schedules={[morning]} />);
   const button = screen.getByRole("button", { name: "Resume Morning report" });
   await user.click(button);
   await waitFor(() => {

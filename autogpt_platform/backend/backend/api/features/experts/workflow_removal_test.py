@@ -80,9 +80,14 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself():
     preset_client = SimpleNamespace(
         find_many=AsyncMock(return_value=[preset]), update_many=AsyncMock()
     )
+
+    async def check_unlinked(*args, **kwargs):
+        # A racing resume must no longer see the workflow as installed.
+        workflow_client.delete.assert_awaited_once_with(where={"id": "workflow-1"})
+
     scheduler = SimpleNamespace(
         delete_schedule=AsyncMock(return_value=None),
-        pause_schedule=AsyncMock(),
+        pause_schedule=AsyncMock(side_effect=check_unlinked),
         get_execution_schedules=AsyncMock(
             return_value=[
                 SimpleNamespace(

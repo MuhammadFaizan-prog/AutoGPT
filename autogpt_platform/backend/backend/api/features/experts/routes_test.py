@@ -123,29 +123,36 @@ def _make_raised_expert(
 
 
 @pytest.mark.parametrize(
-    "job_expert, linked, expected",
+    "job_expert, graph_id, expected",
     [
-        ("expert-1", False, 204),
-        (None, True, 204),  # Early schedules only have the workflow link.
-        (None, False, 404),
-        ("other-expert", True, 404),
+        ("expert-1", "graph-1", 204),
+        ("expert-1", "uninstalled", 404),
+        (None, "graph-1", 404),
+        ("other-expert", "graph-1", 404),
+        ("expert-1", "graph-1", 409),  # The hire paused during the resume.
     ],
 )
 def test_resume_one_expert_schedule(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
     job_expert: str | None,
-    linked: bool,
+    graph_id: str,
     expected: int,
 ):
-    expert = _make_expert(
-        workflows=[_make_workflow_ref(schedule_id="morning" if linked else None)]
-    )
+    expert = _make_expert(workflows=[_make_workflow_ref(schedule_id="morning")])
     get_expert = mocker.patch.object(experts_db, "get_expert", return_value=expert)
-    scheduler = AsyncMock()
-    scheduler.get_graph_execution_schedule.return_value = SimpleNamespace(
-        expert_id=job_expert, cron="0 9 * * *", next_run_time=""
+    active = AsyncMock(return_value=None if expected == 409 else object())
+    mocker.patch.object(
+        prisma.models.ExpertWorkflow,
+        "prisma",
+        return_value=SimpleNamespace(find_first=active),
     )
+    scheduler = AsyncMock()
+    job = SimpleNamespace(
+        expert_id=job_expert, graph_id=graph_id, cron="0 9 * * *", next_run_time=""
+    )
+    scheduler.get_graph_execution_schedule.return_value = job
+    scheduler.resume_schedule.return_value = True
     mocker.patch(
         "backend.api.features.experts.scheduling.get_scheduler_client",
         return_value=scheduler,
@@ -158,12 +165,19 @@ def test_resume_one_expert_schedule(
     scheduler.get_graph_execution_schedule.assert_awaited_once_with(
         "morning", user_id=test_user_id
     )
-    if expected == 204:
-        scheduler.resume_schedule.assert_awaited_once_with(
-            "morning", user_id=test_user_id
+    if expected == 404:
+        scheduler.resume_schedule.assert_not_awaited()
+        active.assert_not_awaited()
+        return
+    scheduler.resume_schedule.assert_awaited_once_with(
+        "morning", user_id=test_user_id, expected_graph=job
+    )
+    if expected == 409:
+        scheduler.pause_schedule.assert_awaited_once_with(
+            "morning", user_id=test_user_id, expected_graph=job
         )
     else:
-        scheduler.resume_schedule.assert_not_awaited()
+        scheduler.pause_schedule.assert_not_awaited()
 
 
 @pytest.mark.parametrize("missing", [True, False])

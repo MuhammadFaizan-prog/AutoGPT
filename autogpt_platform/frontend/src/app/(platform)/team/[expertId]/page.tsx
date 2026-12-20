@@ -160,7 +160,7 @@ export default function ExpertDetailPage() {
             </Button>
           </div>
         ) : (
-          <PausedSchedules expertID={expert.id} schedules={schedules} />
+          <PausedSchedules expert={expert} schedules={schedules} />
         )}
 
         <ExpertNeedsYouSection expert={expert} />

@@ -207,6 +207,13 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
     """Only marked schedules resume on re-hire. One the expert was let go
     with, but paused by the same unmarked call a user's pause makes, can't
     be told apart from the user's, so it stays paused."""
+    library_agent = await prisma.models.LibraryAgent.prisma().find_first(
+        where={"userId": hire.owner_id, "agentGraphId": hire.graph_id}
+    )
+    assert library_agent is not None
+    await experts_db.install_workflow(
+        hire.owner_id, hire.expert_id, library_agent_id=library_agent.id
+    )
     first = await _schedule(hire, "Morning report")
     second = await _schedule(hire, "Weekly digest")
     # Let go with its schedules paused unmarked.

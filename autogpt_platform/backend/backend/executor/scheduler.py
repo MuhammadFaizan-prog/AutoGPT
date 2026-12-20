@@ -4199,7 +4199,12 @@ class Scheduler(AppService):
         return job, info
 
     def _authorized_job(
-        self, schedule_id: str, user_id: str, *, action: str
+        self,
+        schedule_id: str,
+        user_id: str,
+        *,
+        action: str,
+        expected_graph: GraphExecutionJobInfo | None = None,
     ) -> tuple[JobObj, Union[GraphExecutionJobInfo, CopilotTurnJobInfo]]:
         """Load a schedule and check *user_id* owns it.
 
@@ -4221,6 +4226,15 @@ class Scheduler(AppService):
             raise NotFoundError(f"Job #{schedule_id} has invalid schedule data.")
         if info.user_id != user_id:
             raise NotAuthorizedError("User ID does not match the job's user ID")
+        if expected_graph is not None:
+            # A deleted schedule's id can be reused, even by the same owner.
+            # Compare the selected workflow under the write lock, ignoring
+            # state that a pause, resume or skipped run changes.
+            fields = _GRAPH_CREATE_FIELDS | {"id", "name", "timezone"}
+            if not isinstance(info, GraphExecutionJobInfo) or _as_json(
+                info.model_dump(mode="json", include=fields)
+            ) != _as_json(expected_graph.model_dump(mode="json", include=fields)):
+                raise NotFoundError(f"Workflow schedule #{schedule_id} changed.")
         return job, info
 
     def _jobstore_locked(self) -> AbstractContextManager[Any]:
@@ -4240,7 +4254,11 @@ class Scheduler(AppService):
 
     @expose
     def pause_execution_schedule(
-        self, schedule_id: str, user_id: str, for_expert_archive: bool = False
+        self,
+        schedule_id: str,
+        user_id: str,
+        for_expert_archive: bool = False,
+        expected_graph: GraphExecutionJobInfo | None = None,
     ) -> bool:
         """Suspend a schedule without discarding it.
 
@@ -4260,8 +4278,13 @@ class Scheduler(AppService):
         # The mark goes back with the job's other kwargs, which an edit or
         # another pause could change between the read and the write.
         with self._jobstore_locked():
-            job, info = self._authorized_job(schedule_id, user_id, action="pause")
+            job, info = self._authorized_job(
+                schedule_id, user_id, action="pause", expected_graph=expected_graph
+            )
             running = job.next_run_time is not None
+            if expected_graph is not None and not running:
+                # Undoing a raced resume must not clear an archive's later mark.
+                return False
             changes: dict[str, Any] = {"next_run_time": None} if running else {}
             if isinstance(info, GraphExecutionJobInfo):
                 marked = for_expert_archive and (
@@ -4290,6 +4313,7 @@ class Scheduler(AppService):
         schedule_id: str,
         user_id: str,
         only_if_paused_by_expert_archive: bool = False,
+        expected_graph: GraphExecutionJobInfo | None = None,
     ) -> bool:
         """Reverse of ``pause_execution_schedule``.
 
@@ -4304,7 +4328,9 @@ class Scheduler(AppService):
         resume clears the mark.
         """
         with self._jobstore_locked():
-            job, info = self._authorized_job(schedule_id, user_id, action="resume")
+            job, info = self._authorized_job(
+                schedule_id, user_id, action="resume", expected_graph=expected_graph
+            )
             if job.next_run_time is not None:
                 return False
             marked = (

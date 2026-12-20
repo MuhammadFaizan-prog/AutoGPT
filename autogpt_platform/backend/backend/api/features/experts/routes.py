@@ -802,7 +802,7 @@ async def resume_expert_workflow_schedule(
 ) -> None:
     """Resume one paused workflow without resetting the expert's budget."""
     expert = await experts_db.get_expert(user_id, expert_id)
-    if expert is None:
+    if expert is None or expert.is_archived:
         raise fastapi.HTTPException(status_code=404, detail="Expert not found")
     if expert.schedules_paused_at is not None:
         raise fastapi.HTTPException(

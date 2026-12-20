@@ -1,4 +1,8 @@
-import { useResumeExpertWorkflowSchedule } from "@/app/api/__generated__/endpoints/experts/experts";
+import {
+  getGetExpertQueryKey,
+  useResumeExpertWorkflowSchedule,
+} from "@/app/api/__generated__/endpoints/experts/experts";
+import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -7,12 +11,21 @@ import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-sc
 import { useQueryClient } from "@tanstack/react-query";
 
 interface Props {
-  expertID: string;
+  expert: Expert;
   schedules: GraphExecutionJobInfo[];
 }
 
-export function PausedSchedules({ expertID, schedules }: Props) {
-  const paused = schedules.filter((job) => job.cron && !job.next_run_time);
+export function PausedSchedules({ expert, schedules }: Props) {
+  const installed = new Set(
+    expert.workflows.map((workflow) => workflow.graph_id),
+  );
+  const paused = schedules.filter(
+    (job) =>
+      job.cron &&
+      !job.next_run_time &&
+      job.expert_id === expert.id &&
+      installed.has(job.graph_id),
+  );
   if (!paused.length) return null;
 
   return (
@@ -24,7 +37,7 @@ export function PausedSchedules({ expertID, schedules }: Props) {
         {paused.map((schedule) => (
           <PausedSchedule
             key={schedule.id}
-            expertID={expertID}
+            expertID={expert.id}
             schedule={schedule}
           />
         ))}
@@ -53,7 +66,12 @@ function PausedSchedule({
         });
       },
       onSettled: () =>
-        invalidateAllScheduleQueries(queryClient, schedule.graph_id),
+        Promise.all([
+          invalidateAllScheduleQueries(queryClient, schedule.graph_id),
+          queryClient.invalidateQueries({
+            queryKey: getGetExpertQueryKey(expertID),
+          }),
+        ]),
     },
   });
 

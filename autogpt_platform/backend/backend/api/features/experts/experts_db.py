@@ -2721,13 +2721,21 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         await scheduling.delete_workflow_schedule(row.scheduleId, user_id, expert_id)
     stopped: list[str] = []
     if row.LibraryAgent is not None:
-        stopped = await scheduling.suspend_workflow_triggers(
-            user_id,
-            expert_id,
-            row.LibraryAgent.agentGraphId,
-            except_schedule_id=row.scheduleId,
+        stopped = await scheduling.suspend_workflow_presets(
+            user_id, expert_id, row.LibraryAgent.agentGraphId
         )
+    # Unlink before the last pause. A concurrent resume must either see the
+    # removal on recheck and roll back, or finish before this sweep.
     await prisma.models.ExpertWorkflow.prisma().delete(where={"id": row.id})
+    if row.LibraryAgent is not None:
+        stopped.extend(
+            await scheduling.suspend_workflow_schedules(
+                user_id,
+                expert_id,
+                row.LibraryAgent.agentGraphId,
+                except_schedule_id=row.scheduleId,
+            )
+        )
     return stopped
 
 
