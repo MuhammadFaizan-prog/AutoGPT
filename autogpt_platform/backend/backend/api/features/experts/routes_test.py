@@ -8,7 +8,7 @@ with AsyncMock at the route module's import site.
 import json
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import fastapi.testclient
@@ -141,11 +141,14 @@ def test_resume_one_expert_schedule(
 ):
     expert = _make_expert(workflows=[_make_workflow_ref(schedule_id="morning")])
     get_expert = mocker.patch.object(experts_db, "get_expert", return_value=expert)
-    active = AsyncMock(return_value=None if expected == 409 else object())
-    mocker.patch.object(
-        prisma.models.ExpertWorkflow,
-        "prisma",
-        return_value=SimpleNamespace(find_first=active),
+    transaction = MagicMock()
+    mocker.patch(
+        "backend.api.features.experts.scheduling.transaction", return_value=transaction
+    )
+    active = mocker.patch(
+        "backend.api.features.experts.scheduling.query_raw_with_schema",
+        new_callable=AsyncMock,
+        return_value=[] if expected == 409 else [{"id": "workflow-ref-1"}],
     )
     scheduler = AsyncMock()
     job = SimpleNamespace(
@@ -169,15 +172,14 @@ def test_resume_one_expert_schedule(
         scheduler.resume_schedule.assert_not_awaited()
         active.assert_not_awaited()
         return
-    scheduler.resume_schedule.assert_awaited_once_with(
-        "morning", user_id=test_user_id, expected_graph=job
-    )
+    active.assert_awaited_once()
+    scheduler.pause_schedule.assert_not_awaited()
     if expected == 409:
-        scheduler.pause_schedule.assert_awaited_once_with(
+        scheduler.resume_schedule.assert_not_awaited()
+    else:
+        scheduler.resume_schedule.assert_awaited_once_with(
             "morning", user_id=test_user_id, expected_graph=job
         )
-    else:
-        scheduler.pause_schedule.assert_not_awaited()
 
 
 @pytest.mark.parametrize("missing", [True, False])

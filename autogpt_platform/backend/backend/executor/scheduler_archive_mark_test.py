@@ -33,7 +33,7 @@ from backend.executor.scheduler_jobstore_test_helpers import (
 from backend.util.exceptions import NotFoundError
 
 
-def test_an_expert_resume_and_its_rollback_never_change_a_replacement(tmp_path):
+def test_an_expert_resume_never_changes_a_replacement(tmp_path):
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(scheduler)
         assert pause(scheduler)
@@ -42,32 +42,12 @@ def test_an_expert_resume_and_its_rollback_never_change_a_replacement(tmp_path):
         replacement = graph_args().model_copy(update={"expert_id": "other"})
         add_graph_job(scheduler, kwargs=replacement.model_dump(mode="json"))
 
-        with pytest.raises(NotFoundError):
-            scheduler.pause_execution_schedule(
-                selected.id, USER, expected_graph=selected
-            )
-        assert stored(scheduler).next_run_time
         assert pause(scheduler)
         with pytest.raises(NotFoundError):
             scheduler.resume_execution_schedule(
                 selected.id, USER, expected_graph=selected
             )
         assert not stored(scheduler).next_run_time
-
-
-def test_undoing_a_resume_preserves_a_later_archive_mark(tmp_path):
-    with sqlite_scheduler(tmp_path) as scheduler:
-        add_graph_job(scheduler)
-        assert pause(scheduler)
-        selected = stored(scheduler)
-        assert scheduler.resume_execution_schedule(
-            selected.id, USER, expected_graph=selected
-        )
-        assert pause(scheduler, for_expert_archive=True)
-        assert not scheduler.pause_execution_schedule(
-            selected.id, USER, expected_graph=selected
-        )
-        assert stored(scheduler).paused_by_expert_archive
 
 
 def test_the_archive_marks_a_running_schedule_it_pauses(tmp_path):

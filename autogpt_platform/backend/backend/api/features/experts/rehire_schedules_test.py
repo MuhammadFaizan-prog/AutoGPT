@@ -28,6 +28,7 @@ from backend.executor.scheduler import GraphExecutionJobInfo
 from backend.usecases.sample import create_test_graph
 from backend.util.background import _background_tasks
 from backend.util.clients import get_scheduler_client
+from backend.util.exceptions import ConflictError
 from backend.util.test import SpinTestServer
 
 # New Year's midnight: no schedule fires while a test runs.
@@ -211,7 +212,7 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
         where={"userId": hire.owner_id, "agentGraphId": hire.graph_id}
     )
     assert library_agent is not None
-    await experts_db.install_workflow(
+    installed = await experts_db.install_workflow(
         hire.owner_id, hire.expert_id, library_agent_id=library_agent.id
     )
     first = await _schedule(hire, "Morning report")
@@ -239,3 +240,14 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
     await scheduling.resume_expert_workflow_schedule(hire.owner_id, expert, first)
     chosen = await _schedules(hire)
     assert chosen[first].next_run_time and not chosen[second].next_run_time
+
+    # Even a stale Team page cannot start a job after removal or mistakenly
+    # authorize it against a fresh installation of the same library workflow.
+    await experts_db.remove_workflow(hire.owner_id, hire.expert_id, installed.id)
+    await experts_db.install_workflow(
+        hire.owner_id, hire.expert_id, library_agent_id=library_agent.id
+    )
+    with pytest.raises(ConflictError):
+        await scheduling.resume_expert_workflow_schedule(hire.owner_id, expert, second)
+    remaining = await _schedules(hire)
+    assert not remaining[first].next_run_time and not remaining[second].next_run_time

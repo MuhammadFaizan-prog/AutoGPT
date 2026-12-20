@@ -112,7 +112,7 @@ test("a concurrent budget pause replaces the stale resume action", async () => {
       server.use(
         getGetExpertMockHandler({
           ...expert,
-          schedules_paused_at: "2026-05-01T09:00:00Z",
+          schedules_paused_at: new Date("2026-05-01T09:00:00Z"),
         }),
       );
       return HttpResponse.json({ detail: "Schedules paused" }, { status: 409 });

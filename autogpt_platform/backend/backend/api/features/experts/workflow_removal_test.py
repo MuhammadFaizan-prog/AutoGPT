@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -7,6 +8,13 @@ import pytest
 from backend.api.features.experts import experts_db, scheduling
 from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.util.exceptions import NotFoundError
+
+
+@asynccontextmanager
+async def _removal_transaction(workflows):
+    workflows.committed = False
+    yield SimpleNamespace(expertworkflow=workflows)
+    workflows.committed = True
 
 
 @pytest.mark.asyncio
@@ -33,6 +41,11 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
     )
     scheduler = SimpleNamespace(delete_schedule=AsyncMock(side_effect=outcomes))
     with (
+        patch.object(
+            experts_db,
+            "transaction",
+            return_value=_removal_transaction(workflow_client),
+        ),
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
@@ -54,10 +67,10 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
     )
     assert scheduler.delete_schedule.await_count == len(outcomes)
     scheduler.delete_schedule.assert_awaited_with("schedule-1", user_id="owner-1")
-    if deleted:
-        workflow_client.delete.assert_awaited_once_with(where={"id": "workflow-1"})
-    else:
-        workflow_client.delete.assert_not_awaited()
+    # The deletion is staged inside the transaction. Cleanup failures
+    # propagate out of the context and roll it back.
+    workflow_client.delete.assert_awaited_once_with(where={"id": "workflow-1"})
+    assert workflow_client.committed is deleted
 
 
 @pytest.mark.asyncio
@@ -80,14 +93,9 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself():
     preset_client = SimpleNamespace(
         find_many=AsyncMock(return_value=[preset]), update_many=AsyncMock()
     )
-
-    async def check_unlinked(*args, **kwargs):
-        # A racing resume must no longer see the workflow as installed.
-        workflow_client.delete.assert_awaited_once_with(where={"id": "workflow-1"})
-
     scheduler = SimpleNamespace(
         delete_schedule=AsyncMock(return_value=None),
-        pause_schedule=AsyncMock(side_effect=check_unlinked),
+        pause_schedule=AsyncMock(),
         get_execution_schedules=AsyncMock(
             return_value=[
                 SimpleNamespace(
@@ -118,6 +126,11 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself():
         ),
     )
     with (
+        patch.object(
+            experts_db,
+            "transaction",
+            return_value=_removal_transaction(workflow_client),
+        ),
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
@@ -167,6 +180,11 @@ async def test_a_nameless_schedule_is_reported_by_id_not_as_none():
         ),
     )
     with (
+        patch.object(
+            experts_db,
+            "transaction",
+            return_value=_removal_transaction(workflow_client),
+        ),
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
