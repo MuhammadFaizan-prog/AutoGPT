@@ -6,16 +6,26 @@ from unittest.mock import AsyncMock
 import pytest
 
 from backend.copilot.turn_save import save_final_turn
+from backend.util.exceptions import RedisError, SessionCacheWriteError
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("shield", [False, True], ids=["baseline", "sdk"])
-async def test_failed_final_write_never_announces_saved_rows(shield: bool) -> None:
+@pytest.mark.parametrize("failure", [RuntimeError, RedisError])
+async def test_failed_final_write_never_announces_saved_rows(failure) -> None:
     saved = AsyncMock()
-    write = AsyncMock(side_effect=RuntimeError("write failed"))
-    with pytest.raises(RuntimeError, match="write failed"):
-        await save_final_turn(write(), saved, shield=shield)
+    write = AsyncMock(side_effect=failure("write failed"))
+    with pytest.raises(failure, match="write failed"):
+        await save_final_turn(write(), saved)
     saved.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cache_failure_after_commit_notifies_and_propagates() -> None:
+    saved = AsyncMock()
+    write = AsyncMock(side_effect=SessionCacheWriteError("cache failed"))
+    with pytest.raises(SessionCacheWriteError, match="cache failed"):
+        await save_final_turn(write(), saved)
+    saved.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -43,7 +53,7 @@ async def test_shielded_save_refreshes_when_it_finishes_after_cancel() -> None:
         order.append("refresh")
         refreshed.set()
 
-    driver = asyncio.create_task(save_final_turn(write(), refresh, shield=True))
+    driver = asyncio.create_task(save_final_turn(write(), refresh))
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
         driver.cancel()

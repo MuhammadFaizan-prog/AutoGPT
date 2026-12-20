@@ -5,6 +5,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from backend.util.background import spawn_background_task
+from backend.util.exceptions import SessionCacheWriteError
 
 logger = logging.getLogger(__name__)
 
@@ -14,11 +15,8 @@ TurnSaved = Callable[[], Awaitable[None]]
 async def save_final_turn(
     write: Awaitable[object],
     on_turn_saved: TurnSaved | None,
-    *,
-    shield: bool = False,
 ) -> None:
-    async def write_and_notify() -> None:
-        await write
+    async def notify() -> None:
         if on_turn_saved is not None:
             try:
                 await on_turn_saved()
@@ -28,11 +26,18 @@ async def save_final_turn(
                     "Failed to notify readers of a saved turn", exc_info=True
                 )
 
-    if shield:
-        # The SDK write can outlive the cancelled stream driver. Keep the
-        # callback in that same task so it still runs after a successful save.
-        await asyncio.shield(
-            spawn_background_task(write_and_notify(), name="save-final-turn")
-        )
-    else:
-        await write_and_notify()
+    async def write_and_notify() -> None:
+        try:
+            await write
+        except SessionCacheWriteError:
+            # Readers can already fetch the committed rows. The engine still
+            # needs the original cache error for checkpoint recovery.
+            await notify()
+            raise
+        await notify()
+
+    # Both engines can outlive the processor's stop grace period. Keep the
+    # refresh with the write even when the stream driver is cancelled again.
+    await asyncio.shield(
+        spawn_background_task(write_and_notify(), name="save-final-turn")
+    )

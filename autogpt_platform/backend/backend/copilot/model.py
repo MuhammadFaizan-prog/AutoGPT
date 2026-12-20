@@ -34,6 +34,7 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     NotFoundError,
     RedisError,
+    SessionCacheWriteError,
 )
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -1317,7 +1318,7 @@ async def upsert_chat_session(
         except Exception as e:
             # If DB succeeded but cache failed, raise cache error
             if db_error is None:
-                raise RedisError(
+                raise SessionCacheWriteError(
                     f"Failed to persist chat session {session.session_id} to Redis: {e}"
                 ) from e
             # If both failed, log cache error but raise DB error (more critical)

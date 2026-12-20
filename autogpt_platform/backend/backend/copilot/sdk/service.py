@@ -7501,9 +7501,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 turn_segment,
             )
             try:
-                await save_final_turn(
-                    upsert_chat_session(session), on_turn_saved, shield=True
-                )
+                await save_final_turn(upsert_chat_session(session), on_turn_saved)
                 logger.info(
                     "%s Session persisted in finally with %d messages",
                     log_prefix,

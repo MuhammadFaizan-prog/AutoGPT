@@ -2584,5 +2584,7 @@ class TestStampPostHogTrace:
         stamped_at = src.index(
             "stamp_turn_trace_id(session.messages, pre_turn_message_count)"
         )
-        saved_at = src.index("upsert_chat_session(session), on_turn_saved, shield=True")
+        saved_at = src.index(
+            "save_final_turn(upsert_chat_session(session), on_turn_saved)"
+        )
         assert stamped_at < saved_at
