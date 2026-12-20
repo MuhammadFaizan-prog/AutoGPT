@@ -397,10 +397,6 @@ class RedisError(Exception):
     pass
 
 
-class SessionCacheWriteError(RedisError):
-    """The chat rows committed, but the subsequent cache update failed."""
-
-
 class LinkAlreadyExistsError(ValueError):
     """A platform_linking target (server or user) is already linked."""
 

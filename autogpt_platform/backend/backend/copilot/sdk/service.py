@@ -97,7 +97,7 @@ from backend.copilot.tool_display import tool_calls_for_provider
 from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
-from backend.copilot.turn_save import TurnSaved, save_final_turn
+from backend.copilot.turn_save import TurnSaved
 from backend.data.db_accessors import chat_db
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
@@ -7501,7 +7501,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 turn_segment,
             )
             try:
-                await save_final_turn(upsert_chat_session(session), on_turn_saved)
+                await asyncio.shield(
+                    upsert_chat_session(session, on_db_saved=on_turn_saved)
+                )
                 logger.info(
                     "%s Session persisted in finally with %d messages",
                     log_prefix,

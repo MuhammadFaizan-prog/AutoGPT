@@ -24,6 +24,7 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from backend.copilot.turn_save import TurnSaved, save_final_turn
 from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
 from backend.data.graph import GraphSettings
 from backend.data.redis_client import get_redis_async
@@ -34,7 +35,6 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     NotFoundError,
     RedisError,
-    SessionCacheWriteError,
 )
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -1212,6 +1212,7 @@ async def upsert_chat_session(
     session: ChatSession,
     *,
     persist_tenancy: bool = False,
+    on_db_saved: TurnSaved | None = None,
 ) -> ChatSession:
     """Update a chat session in both cache and database.
 
@@ -1233,11 +1234,16 @@ async def upsert_chat_session(
 
         # Save to database (primary storage)
         try:
-            await _save_session_to_db(
-                session,
-                existing_message_count,
-                skip_existence_check=existing_message_count > 0,
-                persist_tenancy=persist_tenancy,
+            # Idle tabs reread database rows, so a failed or cancelled cache
+            # update must not suppress their post-commit signal.
+            await save_final_turn(
+                _save_session_to_db(
+                    session,
+                    existing_message_count,
+                    skip_existence_check=existing_message_count > 0,
+                    persist_tenancy=persist_tenancy,
+                ),
+                on_db_saved,
             )
         except Exception as e:
             logger.error(
@@ -1318,7 +1324,7 @@ async def upsert_chat_session(
         except Exception as e:
             # If DB succeeded but cache failed, raise cache error
             if db_error is None:
-                raise SessionCacheWriteError(
+                raise RedisError(
                     f"Failed to persist chat session {session.session_id} to Redis: {e}"
                 ) from e
             # If both failed, log cache error but raise DB error (more critical)

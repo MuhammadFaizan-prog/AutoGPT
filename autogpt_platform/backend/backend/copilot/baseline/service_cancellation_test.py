@@ -157,8 +157,10 @@ async def test_resumed_stream_sends_clean_tool_calls_and_retains_saved_names(
 def baseline_io(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[ChatSession]]:
     persisted: list[ChatSession] = []
 
-    async def save(session: ChatSession) -> ChatSession:
+    async def save(session: ChatSession, *, on_db_saved=None) -> ChatSession:
         persisted.append(session.model_copy(deep=True))
+        if on_db_saved is not None:
+            await on_db_saved()
         return session
 
     monkeypatch.setattr(

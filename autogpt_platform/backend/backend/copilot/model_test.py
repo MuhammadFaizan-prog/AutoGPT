@@ -71,6 +71,42 @@ messages = [
 ]
 
 
+@pytest.mark.asyncio
+async def test_final_save_refreshes_after_rows_commit_even_if_cache_fails(
+    mocker: MockerFixture,
+) -> None:
+    session = ChatSession.new(user_id="user-1", dry_run=False)
+    events = []
+
+    @asynccontextmanager
+    async def acquired_lock(_session_id: str):
+        yield True
+
+    async def write(*args, **kwargs):
+        events.append("committed")
+
+    async def refresh():
+        events.append("refresh")
+
+    async def fail_cache(_session):
+        events.append("cache")
+        raise RuntimeError("cache failed")
+
+    db = mocker.MagicMock(get_next_sequence=mocker.AsyncMock(return_value=1))
+    mocker.patch.object(chat_model, "chat_db", return_value=db)
+    mocker.patch.object(chat_model, "_get_session_lock", new=acquired_lock)
+    mocker.patch.object(chat_model, "_save_session_to_db", new=write)
+    mocker.patch.object(
+        chat_model,
+        "_get_session_from_cache",
+        new=mocker.AsyncMock(return_value=session),
+    )
+    mocker.patch.object(chat_model, "cache_chat_session", new=fail_cache)
+    with pytest.raises(RedisError, match="cache failed"):
+        await upsert_chat_session(session, on_db_saved=refresh)
+    assert events == ["committed", "refresh", "cache"]
+
+
 def test_legacy_session_metadata_defaults_to_cloud_execution() -> None:
     metadata = ChatSessionMetadata.model_validate({"dry_run": False})
     assert metadata.execution_target.kind == "cloud"
