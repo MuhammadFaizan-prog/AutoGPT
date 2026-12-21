@@ -13,13 +13,16 @@ from backend.util.exceptions import ConflictError, NotFoundError
 @pytest.fixture(autouse=True)
 def trigger_lock(mocker):
     @asynccontextmanager
-    async def transaction():
+    async def transaction(*, timeout):
+        context.timeout = timeout
         yield SimpleNamespace(
-            query_raw=AsyncMock(), expertworkflow=prisma.models.ExpertWorkflow.prisma()
+            query_raw=context.query_raw,
+            expertworkflow=prisma.models.ExpertWorkflow.prisma(),
         )
 
     mocker.patch.object(experts_db, "transaction", transaction)
     context = MagicMock()
+    context.query_raw = AsyncMock(return_value=[{"id": "workflow-1"}])
     context.__aenter__.return_value.refresh = AsyncMock(return_value=True)
     return mocker.patch.object(
         experts_db, "workflow_trigger_lock", return_value=context
@@ -37,7 +40,7 @@ def trigger_lock(mocker):
     ],
 )
 async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
-    outcomes, deleted
+    outcomes, deleted, trigger_lock
 ):
     expert_client = SimpleNamespace(find_first=AsyncMock(return_value=object()))
     workflow_client = SimpleNamespace(
@@ -62,6 +65,7 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
             with pytest.raises(ExpertScheduleCleanupError, match="schedule"):
                 await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
 
+    assert trigger_lock.return_value.timeout.total_seconds() > 600
     assert (
         expert_client.find_first.await_args.kwargs["where"]["ownerUserId"] == "owner-1"
     )
@@ -79,7 +83,7 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure", [None, "list", "pause", "lost-lock", "lost-before-unlink"]
+    "failure", [None, "list", "pause", "lost-lock", "lost-before-unlink", "replaced"]
 )
 async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
     failure, trigger_lock
@@ -98,10 +102,11 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
         ),
         delete=AsyncMock(),
     )
-    preset = SimpleNamespace(name="Inbox webhook")
-    preset_client = SimpleNamespace(
-        find_many=AsyncMock(return_value=[preset]), update_many=AsyncMock()
-    )
+    queries = trigger_lock.return_value.query_raw
+    queries.side_effect = [
+        [] if failure == "replaced" else [{"id": "workflow-1"}],
+        [{"name": "Inbox webhook"}],
+    ]
     scheduler = SimpleNamespace(
         delete_schedule=AsyncMock(return_value=None),
         pause_schedule=AsyncMock(),
@@ -139,10 +144,9 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
         ),
-        patch.object(prisma.models.AgentPreset, "prisma", return_value=preset_client),
         patch.object(scheduling, "get_scheduler_client", return_value=scheduler),
     ):
-        if failure in ("lost-lock", "lost-before-unlink"):
+        if failure in ("lost-lock", "lost-before-unlink", "replaced"):
             guard = trigger_lock.return_value.__aenter__.return_value
             guard.refresh.side_effect = (
                 [False] if failure == "lost-lock" else [True, False]
@@ -150,6 +154,7 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
             with pytest.raises(ConflictError):
                 await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
             scheduler.delete_schedule.assert_not_awaited()
+            assert queries.await_count <= 1
             scheduler.pause_schedule.assert_awaited_once_with(
                 "self-made", user_id="owner-1"
             )
@@ -165,6 +170,7 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
             with pytest.raises(ExpertScheduleCleanupError):
                 await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
             scheduler.delete_schedule.assert_not_awaited()
+            queries.assert_not_awaited()
             workflow_client.delete.assert_not_awaited()
             return
         stopped = await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
@@ -177,7 +183,7 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
 
 
 @pytest.mark.asyncio
-async def test_a_nameless_schedule_is_reported_by_id_not_as_none():
+async def test_a_nameless_schedule_is_reported_by_id_not_as_none(trigger_lock):
     """A one-shot has neither name nor cron, and the caller joins this list
     into its message — appending None raised TypeError there."""
     expert_client = SimpleNamespace(find_first=AsyncMock(return_value=object()))
@@ -191,9 +197,7 @@ async def test_a_nameless_schedule_is_reported_by_id_not_as_none():
         ),
         delete=AsyncMock(),
     )
-    preset_client = SimpleNamespace(
-        find_many=AsyncMock(return_value=[]), update_many=AsyncMock()
-    )
+    trigger_lock.return_value.query_raw.side_effect = [[{"id": "workflow-1"}], []]
     scheduler = SimpleNamespace(
         pause_schedule=AsyncMock(),
         get_execution_schedules=AsyncMock(
@@ -214,7 +218,6 @@ async def test_a_nameless_schedule_is_reported_by_id_not_as_none():
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
         ),
-        patch.object(prisma.models.AgentPreset, "prisma", return_value=preset_client),
         patch.object(scheduling, "get_scheduler_client", return_value=scheduler),
     ):
         stopped = await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")

@@ -360,7 +360,10 @@ async def suspend_workflow_triggers(
     *,
     except_schedule_id: str | None = None,
 ) -> list[str]:
-    """Stop the expert's remaining triggers for *graph_id*, and name them.
+    """Pause the remaining schedules for *graph_id* and name them.
+
+    Deactivate webhooks in the unlink transaction so a failed scheduler
+    sweep cannot leave a still-installed workflow without its webhooks.
 
     ``ExpertWorkflow.scheduleId`` records only the install-time schedule. A cron
     the expert made through ``run_agent`` and a webhook preset it set up are
@@ -370,28 +373,6 @@ async def suspend_workflow_triggers(
     to keep.
     """
     stopped: list[str] = []
-    presets = await prisma.models.AgentPreset.prisma().find_many(
-        where={
-            "expertId": expert_id,
-            "userId": user_id,
-            "agentGraphId": graph_id,
-            "isDeleted": False,
-            "isActive": True,
-        }
-    )
-    if presets:
-        await prisma.models.AgentPreset.prisma().update_many(
-            where={
-                "expertId": expert_id,
-                "userId": user_id,
-                "agentGraphId": graph_id,
-                "isDeleted": False,
-                "isActive": True,
-            },
-            data={"isActive": False},
-        )
-        stopped.extend(p.name for p in presets)
-
     try:
         scheduler = get_scheduler_client()
         schedules = await _get_expert_schedules(user_id, expert_id)
@@ -406,7 +387,7 @@ async def suspend_workflow_triggers(
             stopped.append(schedule.name or schedule.cron or schedule.id)
     except Exception as exc:
         raise ExpertScheduleCleanupError(
-            "Could not stop all workflow schedules. Please retry removal."
+            "Some schedules may already be paused. Retry removal to stop all triggers."
         ) from exc
     return stopped
 
