@@ -224,15 +224,15 @@ it(
     expect(reread).not.toHaveBeenCalled();
     await notifySaved(TEST_SESSION_ID);
     expect(reread).toHaveBeenCalled();
+    await waitFor(
+      () => expect(transcript()).toEqual([...before, "assistant: Mik"]),
+      SETTLED,
+    );
     act(() => {
       reread.mockClear();
       window.dispatchEvent(new Event("focus"));
       expect(reread).not.toHaveBeenCalled();
     });
-    await waitFor(
-      () => expect(transcript()).toEqual([...before, "assistant: Mik"]),
-      SETTLED,
-    );
   },
 );
 
@@ -250,6 +250,10 @@ it(
         data: { session_id: TEST_SESSION_ID, ...data },
       });
     }
+    let readSucceeded = false;
+    const track = vi
+      .spyOn(getTurnRuntime(TEST_SESSION_ID), "trackSessionRead")
+      .mockReturnValue(() => readSucceeded);
     vi.useFakeTimers();
     try {
       act(() => {
@@ -263,6 +267,12 @@ it(
           type: "copilot_refresh",
           event: "stopped_turn_saved",
           turn_id: "old",
+        });
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          turn_id: "old",
+          cancelled: false,
         });
       });
       reread.mockClear();
@@ -286,9 +296,17 @@ it(
         vi.advanceTimersByTime(60_000);
         window.dispatchEvent(new Event("focus"));
       });
+      expect(reread).toHaveBeenCalledTimes(2);
+      readSucceeded = true;
+      reread.mockClear();
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+        vi.advanceTimersByTime(120_000);
+      });
       expect(reread).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
+      track.mockRestore();
       reread.mockRestore();
     }
   },

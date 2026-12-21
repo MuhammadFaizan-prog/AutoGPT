@@ -21,8 +21,13 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
     // Stop can finish before the DB write. Back off after the first read,
     // keeping a focus fallback if the saved notification never arrives.
     let pendingTurn: string | undefined;
+    let savedRead: (() => boolean) | undefined;
     let followUp: number | undefined;
-    function reread() {
+    function checkStoppedTurn() {
+      if (savedRead?.()) {
+        clearFollowUp();
+        return;
+      }
       chat.rereadIfIdle();
     }
     function retry(index: number) {
@@ -30,35 +35,38 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
       if (!delay) return;
       followUp = window.setTimeout(() => {
         retry(index + 1);
-        reread();
+        checkStoppedTurn();
       }, delay);
     }
     function clearFollowUp() {
       pendingTurn = undefined;
+      savedRead = undefined;
       window.clearTimeout(followUp);
-      window.removeEventListener("focus", reread);
+      window.removeEventListener("focus", checkStoppedTurn);
     }
     function onNotification(notification: WebSocketNotification) {
       if (!needsReread(notification, chat.sessionId)) return;
-      if (notification.type === "copilot_completion") {
+      if (
+        notification.type === "copilot_completion" &&
+        notification.cancelled === true
+      ) {
         clearFollowUp();
-        if (notification.cancelled === true) {
-          pendingTurn =
-            typeof notification.turn_id === "string"
-              ? notification.turn_id
-              : undefined;
-          retry(0);
-          window.addEventListener("focus", reread);
-        }
+        pendingTurn =
+          typeof notification.turn_id === "string"
+            ? notification.turn_id
+            : undefined;
+        retry(0);
+        window.addEventListener("focus", checkStoppedTurn);
       } else if (
         notification.type === "copilot_refresh" &&
         pendingTurn &&
         notification.turn_id === pendingTurn
       ) {
-        // A delayed hint from a prior turn must not disarm a newer Stop.
-        clearFollowUp();
+        // A hint confirms the write, not the read. A delayed notification
+        // from another turn cannot retire the pending recovery.
+        savedRead ??= chat.trackSessionRead();
       }
-      reread();
+      chat.rereadIfIdle();
     }
     const detachMessage = api.onWebSocketMessage(
       "notification",
