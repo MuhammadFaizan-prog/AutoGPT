@@ -6,7 +6,9 @@ Covers ``_is_prompt_too_long``, ``_reduce_context``, ``_iter_sdk_messages``,
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import json
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
@@ -2576,9 +2578,6 @@ class TestStampPostHogTrace:
         (``ai_spans.stamp_turn_trace_id``). The turn handler is too large to
         drive in a unit test, so pin at the source that the stamp runs before
         the save that persists it."""
-        import ast
-        import inspect
-
         from backend.copilot.sdk.service import stream_chat_completion_sdk
 
         src = inspect.getsource(stream_chat_completion_sdk)

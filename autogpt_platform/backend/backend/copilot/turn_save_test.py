@@ -16,7 +16,38 @@ async def test_failed_final_write_never_announces_saved_rows(failure) -> None:
     write = AsyncMock(side_effect=failure("write failed"))
     with pytest.raises(failure, match="write failed"):
         await save_final_turn(write(), saved)
+    await asyncio.sleep(0)
     saved.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_saved_rows_refresh_after_backfills_even_on_cancellation(cancel):
+    repairing = asyncio.Event()
+    release = asyncio.Event()
+    saved = asyncio.Event()
+
+    async def backfill():
+        repairing.set()
+        await release.wait()
+
+    async def notify():
+        saved.set()
+
+    driver = asyncio.create_task(
+        save_final_turn(AsyncMock()(), notify, backfill=backfill)
+    )
+    await asyncio.wait_for(repairing.wait(), timeout=5)
+    await asyncio.sleep(0)
+    assert not saved.is_set()
+    if cancel:
+        driver.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await driver
+    else:
+        release.set()
+        await driver
+    await asyncio.wait_for(saved.wait(), timeout=5)
 
 
 @pytest.mark.asyncio

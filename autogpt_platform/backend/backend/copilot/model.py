@@ -1362,6 +1362,25 @@ async def _save_session_to_db(
             and assume the session row already exists.  Saves one DB round trip
             for incremental saves during streaming.
     """
+    await save_final_turn(
+        _write_session_rows(
+            session,
+            existing_message_count,
+            skip_existence_check=skip_existence_check,
+            persist_tenancy=persist_tenancy,
+        ),
+        on_db_saved,
+        backfill=lambda: _backfill_session_messages(session),
+    )
+
+
+async def _write_session_rows(
+    session: ChatSession,
+    existing_message_count: int,
+    *,
+    skip_existence_check: bool,
+    persist_tenancy: bool,
+) -> None:
     db = chat_db()
 
     if not skip_existence_check:
@@ -1428,11 +1447,7 @@ async def _save_session_to_db(
                 team_id=session.team_id,
                 update_tenancy=True,
             )
-        # A previous flush may already have persisted all messages.
-        await save_final_turn(
-            db.update_chat_session(**update_kwargs),
-            None if new_messages else on_db_saved,
-        )
+        await db.update_chat_session(**update_kwargs)
 
     if new_messages:
         messages_data = []
@@ -1472,22 +1487,20 @@ async def _save_session_to_db(
         # may be stale by the time the rows actually land.  Back-filling with
         # the stale value would desync in-memory ``ChatMessage.sequence`` from
         # the DB, breaking later ``update_message_content_by_sequence`` calls.
-        # Start the signal as soon as the append is acknowledged. Later
-        # stamp repairs and cache writes can still fail or be cancelled.
-        actual_start = await save_final_turn(
-            db.add_chat_messages_batch(
-                session_id=session.session_id,
-                messages=messages_data,
-                start_sequence=existing_message_count,
-                session_fields=fields if rows_carry_fields else None,
-            ),
-            on_db_saved,
+        actual_start = await db.add_chat_messages_batch(
+            session_id=session.session_id,
+            messages=messages_data,
+            start_sequence=existing_message_count,
+            session_fields=fields if rows_carry_fields else None,
         )
         for i, msg in enumerate(new_messages):
             msg.sequence = actual_start + i
             msg.tool_calls_pending_save = False
             msg.stamps_pending_save = False
 
+
+async def _backfill_session_messages(session: ChatSession) -> None:
+    db = chat_db()
     # Back-fill tool_calls onto rows that were flushed before their
     # tool_use blocks arrived (see ChatMessage.tool_calls_pending_save).
     # Save-ordering invariant: this only repairs the row if a save runs

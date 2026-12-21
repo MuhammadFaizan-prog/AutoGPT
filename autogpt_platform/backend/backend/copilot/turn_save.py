@@ -2,33 +2,35 @@
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
 
 from backend.util.background import spawn_background_task
 
 logger = logging.getLogger(__name__)
 
-_T = TypeVar("_T")
 TurnSaved = Callable[[], Awaitable[None]]
 
 
 async def save_final_turn(
-    write: Awaitable[_T],
+    write: Awaitable[object],
     on_turn_saved: TurnSaved | None,
-) -> _T:
+    *,
+    backfill: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     # Keep the database write in the caller's cancellation scope. In
     # particular a cancelled baseline save must not outlive a later turn.
-    result = await write
-    if on_turn_saved is None:
-        return result
+    await write
+    try:
+        if backfill is not None:
+            await backfill()
+    finally:
+        # A cancelled repair must not hide the append that already committed.
+        # Do not hold up the cache write on a slow notification.
+        if on_turn_saved is not None:
+            spawn_background_task(_notify(on_turn_saved), name="notify-saved-turn")
 
-    async def notify() -> None:
-        try:
-            await on_turn_saved()
-        except Exception:
-            logger.warning("Failed to notify readers of a saved turn", exc_info=True)
 
-    # Only the signal can outlive the caller, and only after the rows commit.
-    # Never wait for the notification between the database and cache writes.
-    spawn_background_task(notify(), name="notify-saved-turn")
-    return result
+async def _notify(on_turn_saved: TurnSaved) -> None:
+    try:
+        await on_turn_saved()
+    except Exception:
+        logger.warning("Failed to notify readers of a saved turn", exc_info=True)
