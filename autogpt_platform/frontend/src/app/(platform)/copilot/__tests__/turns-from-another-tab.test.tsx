@@ -222,6 +222,43 @@ it(
     await notifySaved("another-session");
     expect(reread).not.toHaveBeenCalled();
     await notifySaved(TEST_SESSION_ID);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(reread).toHaveBeenCalledTimes(1);
+    await waitFor(
+      () => expect(transcript()).toEqual([...before, "assistant: Mik"]),
+      SETTLED,
+    );
+  },
+);
+
+it(
+  "recovers a missing post-save notification when the stopped chat regains focus",
+  TEST_TIMEOUT,
+  async () => {
+    const socket = await openChat();
+    store("user", MIKE);
+    await act(async () =>
+      socket.receive({
+        method: "notification",
+        data: {
+          type: "copilot_completion",
+          event: "session_completed",
+          session_id: TEST_SESSION_ID,
+          status: "failed",
+          cancelled: true,
+        },
+      }),
+    );
+    const before = [`user: ${LIMA}`, "assistant: Lima.", `user: ${MIKE}`];
+    await waitFor(() => expect(transcript()).toEqual(before), SETTLED);
+    store("assistant", "Mik");
+    store("assistant", CANCELLED_MARKER);
+    const reread = vi.spyOn(getTurnRuntime(TEST_SESSION_ID), "rereadIfIdle");
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
     expect(reread).toHaveBeenCalledTimes(1);
     await waitFor(
       () => expect(transcript()).toEqual([...before, "assistant: Mik"]),

@@ -18,8 +18,28 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
   useEffect(() => {
     if (!runtime) return;
     const chat = runtime;
+    // Stop can finish before the last DB write. If the separate saved
+    // notification is lost, read once more for a tab that stays open and
+    // on return to this tab until a saved event or another turn supersedes it.
+    let followUp: number | undefined;
+    function reread() {
+      chat.rereadIfIdle();
+    }
+    function clearFollowUp() {
+      window.clearTimeout(followUp);
+      window.removeEventListener("focus", reread);
+    }
     function onNotification(notification: WebSocketNotification) {
-      if (needsReread(notification, chat.sessionId)) chat.rereadIfIdle();
+      if (!needsReread(notification, chat.sessionId)) return;
+      clearFollowUp();
+      if (
+        notification.type === "copilot_completion" &&
+        notification.cancelled === true
+      ) {
+        followUp = window.setTimeout(reread, 10_000);
+        window.addEventListener("focus", reread);
+      }
+      reread();
     }
     const detachMessage = api.onWebSocketMessage(
       "notification",
@@ -27,6 +47,7 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
     );
     const detachReconnect = api.onWebSocketReconnect(() => chat.rereadIfIdle());
     return () => {
+      clearFollowUp();
       detachMessage();
       detachReconnect();
     };
