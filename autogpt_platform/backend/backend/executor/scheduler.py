@@ -4302,7 +4302,7 @@ class Scheduler(AppService):
         # the current installation, even when the caller has timed out.
         if not expected_graph.expert_id or not expected_graph.cron:
             raise NotFoundError("Schedule not found")
-        async with workflow_trigger_lock(workflow_id) as lock:
+        async with workflow_trigger_lock(user_id, expected_graph.expert_id) as lock:
             expert = await experts_db().get_expert(user_id, expected_graph.expert_id)
             if (
                 not expert

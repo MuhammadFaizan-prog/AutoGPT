@@ -45,6 +45,7 @@ from backend.api.features.experts.routes import public_router, router
 from backend.api.features.store.skill_model import MarketplaceSkill
 from backend.api.rest_api import app as rest_app
 from backend.copilot.tools.skills import SkillWriteLockError
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 
@@ -122,6 +123,20 @@ def _make_raised_expert(
     )
 
 
+def _selected_schedule(user_id: str) -> GraphExecutionJobInfo:
+    return GraphExecutionJobInfo(
+        id="morning",
+        name="Morning report",
+        user_id=user_id,
+        expert_id="expert-1",
+        graph_id="graph-1",
+        graph_version=1,
+        input_data={},
+        cron="0 9 * * *",
+        next_run_time="",
+    )
+
+
 @pytest.mark.parametrize(
     "job_expert, graph_id, expected",
     [
@@ -142,10 +157,9 @@ def test_resume_one_expert_schedule(
     expert = _make_expert(workflows=[_make_workflow_ref(schedule_id="morning")])
     get_expert = mocker.patch.object(experts_db, "get_expert", return_value=expert)
     scheduler = AsyncMock()
-    job = SimpleNamespace(
-        expert_id=job_expert, graph_id=graph_id, cron="0 9 * * *", next_run_time=""
+    job = _selected_schedule(test_user_id).model_copy(
+        update={"expert_id": job_expert, "graph_id": graph_id}
     )
-    scheduler.get_graph_execution_schedule.return_value = job
     if expected == 409:
         scheduler.resume_expert_schedule.side_effect = ConflictError("Workflow changed")
     mocker.patch(
@@ -153,13 +167,14 @@ def test_resume_one_expert_schedule(
         return_value=scheduler,
     )
 
-    response = client.post("/experts/expert-1/schedules/morning/resume")
+    response = client.post(
+        "/experts/expert-1/schedules/morning/resume",
+        params={"workflow_id": expert.workflows[0].id},
+        json=job.model_dump(mode="json", exclude={"runs_skipped"}),
+    )
 
     assert response.status_code == expected
     get_expert.assert_awaited_once_with(test_user_id, "expert-1")
-    scheduler.get_graph_execution_schedule.assert_awaited_once_with(
-        "morning", user_id=test_user_id
-    )
     if expected == 404:
         scheduler.resume_expert_schedule.assert_not_awaited()
         return
@@ -171,7 +186,7 @@ def test_resume_one_expert_schedule(
 
 @pytest.mark.parametrize("missing", [True, False])
 def test_resume_one_schedule_requires_an_active_expert(
-    mocker: pytest_mock.MockerFixture, missing: bool
+    mocker: pytest_mock.MockerFixture, missing: bool, test_user_id: str
 ):
     expert = None if missing else _make_expert(schedules_paused_at=datetime.now(UTC))
     mocker.patch.object(experts_db, "get_expert", return_value=expert)
@@ -179,7 +194,13 @@ def test_resume_one_schedule_requires_an_active_expert(
         "backend.api.features.experts.scheduling.get_scheduler_client"
     )
 
-    response = client.post("/experts/expert-1/schedules/morning/resume")
+    response = client.post(
+        "/experts/expert-1/schedules/morning/resume",
+        params={"workflow_id": "workflow-1"},
+        json=_selected_schedule(test_user_id).model_dump(
+            mode="json", exclude={"runs_skipped"}
+        ),
+    )
 
     assert response.status_code == (404 if missing else 409)
     scheduler.assert_not_called()

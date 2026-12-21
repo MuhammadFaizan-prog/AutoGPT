@@ -36,6 +36,7 @@ from backend.data.expert_spend import (
 )
 from backend.data.model import CredentialsMetaInput
 from backend.data.user import get_user_by_id
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import ExpertRunPausedError, NotFoundError
 from backend.util.settings import Settings
@@ -394,28 +395,19 @@ async def suspend_workflow_triggers(
     try:
         scheduler = get_scheduler_client()
         schedules = await _get_expert_schedules(user_id, expert_id)
-    except Exception as e:
-        # Best-effort: an unreachable scheduler must not fail the uninstall
-        # itself. The survivors stay expert-attributed, so the detach preview
-        # and the archive sweep still find them.
-        logger.warning(
-            f"Could not list schedules while removing graph #{graph_id} from "
-            f"expert #{expert_id}: {type(e).__name__}: {e}"
-        )
-        return stopped
-    for schedule in schedules:
-        if schedule.graph_id != graph_id or schedule.id == except_schedule_id:
-            continue
-        try:
-            await scheduler.pause_schedule(schedule.id, user_id=user_id)
+        for schedule in schedules:
+            if schedule.graph_id != graph_id or schedule.id == except_schedule_id:
+                continue
+            try:
+                await scheduler.pause_schedule(schedule.id, user_id=user_id)
+            except NotFoundError:
+                # Concurrent deletion already stopped this trigger.
+                continue
             stopped.append(schedule.name or schedule.cron or schedule.id)
-        except Exception as e:
-            # Unlike detach, no run-time gate catches a survivor: the expert
-            # stays active and execution never checks membership (#14607).
-            logger.warning(
-                f"Failed to pause schedule #{schedule.id} while removing graph "
-                f"#{graph_id} from expert #{expert_id}: {type(e).__name__}: {e}"
-            )
+    except Exception as exc:
+        raise ExpertScheduleCleanupError(
+            "Could not stop all workflow schedules. Please retry removal."
+        ) from exc
     return stopped
 
 
@@ -469,20 +461,23 @@ async def reattach_expert_triggers(user_id: str, expert_id: str) -> None:
 
 
 async def resume_expert_workflow_schedule(
-    user_id: str, expert: Expert, schedule_id: str
+    user_id: str, expert: Expert, workflow_id: str, schedule: GraphExecutionJobInfo
 ) -> None:
-    """Resume only the workflow the owner chose, even for an unmarked pause."""
-    scheduler = get_scheduler_client()
-    job = await scheduler.get_graph_execution_schedule(schedule_id, user_id=user_id)
-    if not job or not job.cron or job.expert_id != expert.id:
-        raise NotFoundError("Schedule not found")
-    workflow = next((w for w in expert.workflows if w.graph_id == job.graph_id), None)
-    if workflow is None:
+    """Only the selected installation and the configuration the owner saw."""
+    if (
+        not schedule.cron
+        or schedule.expert_id != expert.id
+        or not any(
+            w.id == workflow_id and w.graph_id == schedule.graph_id
+            for w in expert.workflows
+        )
+    ):
         raise NotFoundError("Schedule not found")
 
-    # A distinct RPC fails closed on schedulers that predate this guard.
-    await scheduler.resume_expert_schedule(
-        user_id=user_id, workflow_id=workflow.id, expected_graph=job
+    # Pass the selection as a precondition only. The scheduler always reads
+    # and authorizes its own stored job, and never writes client-supplied data.
+    await get_scheduler_client().resume_expert_schedule(
+        user_id=user_id, workflow_id=workflow_id, expected_graph=schedule
     )
 
 

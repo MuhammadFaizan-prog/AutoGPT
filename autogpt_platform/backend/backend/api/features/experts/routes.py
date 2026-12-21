@@ -62,6 +62,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.tools.e2b_sandbox import SandboxOwner, kill_expert_sandbox
 from backend.copilot.tools.skills import SkillVersionConflictError, SkillWriteLockError
 from backend.data.entitlement import enforce_payment_paywall
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -798,6 +799,8 @@ async def get_expert_detach_preview(
 async def resume_expert_workflow_schedule(
     expert_id: str,
     schedule_id: str,
+    workflow_id: str,
+    schedule: GraphExecutionJobInfo,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> None:
     """Resume one paused workflow without resetting the expert's budget."""
@@ -809,7 +812,11 @@ async def resume_expert_workflow_schedule(
             status_code=409, detail="The expert's schedules are paused"
         )
     try:
-        await scheduling.resume_expert_workflow_schedule(user_id, expert, schedule_id)
+        if schedule.id != schedule_id or schedule.user_id != user_id:
+            raise NotFoundError("Schedule not found")
+        await scheduling.resume_expert_workflow_schedule(
+            user_id, expert, workflow_id, schedule
+        )
     except (NotFoundError, NotAuthorizedError) as e:
         raise fastapi.HTTPException(status_code=404, detail="Schedule not found") from e
 

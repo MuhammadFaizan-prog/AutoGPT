@@ -38,6 +38,11 @@ export function PausedSchedules({ expert, schedules }: Props) {
           <PausedSchedule
             key={schedule.id}
             expertID={expert.id}
+            workflowID={
+              expert.workflows.find(
+                (workflow) => workflow.graph_id === schedule.graph_id,
+              )?.id
+            }
             schedule={schedule}
           />
         ))}
@@ -48,9 +53,11 @@ export function PausedSchedules({ expert, schedules }: Props) {
 
 function PausedSchedule({
   expertID,
+  workflowID,
   schedule,
 }: {
   expertID: string;
+  workflowID: string | undefined;
   schedule: GraphExecutionJobInfo;
 }) {
   const queryClient = useQueryClient();
@@ -76,7 +83,13 @@ function PausedSchedule({
   });
 
   function resume() {
-    mutate({ expertId: expertID, scheduleId: schedule.id });
+    if (!workflowID) return;
+    mutate({
+      expertId: expertID,
+      scheduleId: schedule.id,
+      params: { workflow_id: workflowID },
+      data: schedule,
+    });
   }
 
   return (

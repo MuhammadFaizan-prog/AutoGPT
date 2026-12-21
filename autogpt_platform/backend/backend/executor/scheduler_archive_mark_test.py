@@ -70,13 +70,21 @@ async def test_delayed_resume_checks_the_current_installation(tmp_path, mocker, 
             assert not stored(scheduler).next_run_time
 
 
-def test_an_expert_resume_never_changes_a_replacement(tmp_path):
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"expert_id": "other"},
+        {"input_data": {"count": 2}},
+        {"input_credentials": {}, "graph_version": 2},
+    ],
+)
+def test_an_expert_resume_never_changes_a_replacement(tmp_path, change):
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(scheduler)
         assert pause(scheduler)
         selected = stored(scheduler)
         scheduler.scheduler.remove_job(selected.id, jobstore=STORE)
-        replacement = graph_args().model_copy(update={"expert_id": "other"})
+        replacement = graph_args().model_copy(update=change)
         add_graph_job(scheduler, kwargs=replacement.model_dump(mode="json"))
 
         assert pause(scheduler)

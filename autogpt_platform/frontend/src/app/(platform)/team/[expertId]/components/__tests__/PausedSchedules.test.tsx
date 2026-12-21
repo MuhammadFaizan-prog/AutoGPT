@@ -75,7 +75,11 @@ test("resuming a named schedule refreshes the list and leaves the other one paus
   const requests: string[] = [];
   server.use(
     getGetV1ListExecutionSchedulesForAUserMockHandler([morning, weekly]),
-    http.post(resumePath, ({ params }) => {
+    http.post(resumePath, async ({ params, request }) => {
+      expect(new URL(request.url).searchParams.get("workflow_id")).toBe(
+        "workflow-1",
+      );
+      expect(await request.json()).toMatchObject(morning);
       requests.push(`${params.expertId}/${params.scheduleId}`);
       server.use(
         getGetV1ListExecutionSchedulesForAUserMockHandler([running, weekly]),

@@ -70,7 +70,10 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
 
 
 @pytest.mark.asyncio
-async def test_remove_workflow_stops_the_triggers_the_expert_made_itself():
+@pytest.mark.parametrize("failure", [None, "list", "pause"])
+async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
+    failure, trigger_lock
+):
     """ExpertWorkflow.scheduleId records only the install-time schedule, so a
     cron the expert made through run_agent used to keep firing — and spending —
     after the tool reported the workflow removed."""
@@ -129,7 +132,19 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself():
         patch.object(prisma.models.AgentPreset, "prisma", return_value=preset_client),
         patch.object(scheduling, "get_scheduler_client", return_value=scheduler),
     ):
+        if failure:
+            operation = (
+                scheduler.get_execution_schedules
+                if failure == "list"
+                else scheduler.pause_schedule
+            )
+            operation.side_effect = RuntimeError("scheduler down")
+            with pytest.raises(ExpertScheduleCleanupError):
+                await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
+            workflow_client.delete.assert_not_awaited()
+            return
         stopped = await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
+        trigger_lock.assert_called_once_with("owner-1", "expert-1")
 
     # The install-time schedule is deleted, not paused; the expert's own one is
     # paused; another graph's is left alone.

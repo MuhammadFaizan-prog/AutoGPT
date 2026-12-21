@@ -10186,8 +10186,22 @@
             "in": "path",
             "required": true,
             "schema": { "type": "string", "title": "Schedule Id" }
+          },
+          {
+            "name": "workflow_id",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "title": "Workflow Id" }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GraphExecutionJobInfo" }
+            }
+          }
+        },
         "responses": {
           "204": { "description": "Successful Response" },
           "401": {

@@ -2718,7 +2718,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     if row is None:
         raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
 
-    async with workflow_trigger_lock(row.id) as lock:
+    async with workflow_trigger_lock(user_id, expert_id):
         if row.scheduleId:
             await scheduling.delete_workflow_schedule(
                 row.scheduleId, user_id, expert_id
@@ -2731,8 +2731,6 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                 row.LibraryAgent.agentGraphId,
                 except_schedule_id=row.scheduleId,
             )
-        if not await lock.refresh():
-            raise ConflictError("Workflow removal was interrupted. Please retry.")
         await prisma.models.ExpertWorkflow.prisma().delete(where={"id": row.id})
     return stopped
 
@@ -2824,6 +2822,13 @@ async def resolve_attributable_expert(
 
 
 async def archive_expert(user_id: str, expert_id: str) -> None:
+    # An explicit resume either finishes before the archive sweep or sees
+    # the already archived expert when the scheduler checks the installation.
+    async with workflow_trigger_lock(user_id, expert_id):
+        await _archive_expert(user_id, expert_id)
+
+
+async def _archive_expert(user_id: str, expert_id: str) -> None:
     # Pause BEFORE flipping isArchived: pause_expert_schedules refuses
     # archived rows, and pausing first still records the pause event + stamp
     # for the archive. A nonexistent/foreign expert makes the pause a no-op
