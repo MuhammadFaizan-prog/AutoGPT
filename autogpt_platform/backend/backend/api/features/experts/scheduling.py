@@ -34,6 +34,7 @@ from backend.data.expert_spend import (
     window_end,
     window_start,
 )
+from backend.data.expert_workflow_lock import workflow_trigger_lock
 from backend.data.model import CredentialsMetaInput
 from backend.data.user import get_user_by_id
 from backend.executor.scheduler_models import GraphExecutionJobInfo
@@ -490,6 +491,14 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
     Refuses archived experts so a pause can't silently mutate a row the rest
     of the API reports as not-found; the archive flow itself pauses BEFORE
     flipping ``isArchived`` (see ``experts_db.archive_expert``)."""
+    async with workflow_trigger_lock(user_id, expert_id, wait=True):
+        return await pause_locked_expert_schedules(user_id, expert_id, reason)
+
+
+async def pause_locked_expert_schedules(
+    user_id: str, expert_id: str, reason: str
+) -> bool:
+    """Pause under the caller's workflow trigger lock, also held during archive."""
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,

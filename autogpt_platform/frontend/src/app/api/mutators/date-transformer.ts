@@ -12,6 +12,8 @@ const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 // "Run again", saving a graph or approving a review resubmits exactly what
 // the user entered.
 const USER_PAYLOAD_KEYS = new Set([
+  "name",
+  "agent_name",
   "inputs",
   "outputs",
   "input_data",

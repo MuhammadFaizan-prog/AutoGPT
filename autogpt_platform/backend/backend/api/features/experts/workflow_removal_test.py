@@ -6,7 +6,7 @@ import pytest
 
 from backend.api.features.experts import experts_db, scheduling
 from backend.api.features.experts.errors import ExpertScheduleCleanupError
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import ConflictError, NotFoundError
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +70,7 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [None, "list", "pause"])
+@pytest.mark.parametrize("failure", [None, "list", "pause", "lost-lock"])
 async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
     failure, trigger_lock
 ):
@@ -132,6 +132,17 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
         patch.object(prisma.models.AgentPreset, "prisma", return_value=preset_client),
         patch.object(scheduling, "get_scheduler_client", return_value=scheduler),
     ):
+        if failure == "lost-lock":
+            trigger_lock.return_value.__aenter__.return_value.refresh.return_value = (
+                False
+            )
+            with pytest.raises(ConflictError):
+                await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
+            scheduler.pause_schedule.assert_awaited_once_with(
+                "self-made", user_id="owner-1"
+            )
+            workflow_client.delete.assert_not_awaited()
+            return
         if failure:
             operation = (
                 scheduler.get_execution_schedules

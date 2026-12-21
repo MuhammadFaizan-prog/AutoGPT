@@ -16,6 +16,17 @@ describe("transformDates", () => {
     expect(out.started_at).toBe("2024-03-10T09:30:00");
   });
 
+  it("preserves timestamp-shaped schedule and workflow names for display and resume", () => {
+    const name = "2025-03-10T09:30:00Z";
+    const [schedule] = transformDates([
+      { name, agent_name: name, next_run_time: name },
+    ]);
+    expect(schedule.name).toBe(name);
+    expect(schedule.agent_name).toBe(name);
+    expect(schedule.next_run_time).toBeInstanceOf(Date);
+    expect(JSON.parse(JSON.stringify(schedule)).name).toBe(name);
+  });
+
   it("does not touch user graph inputs/outputs", () => {
     const payload = {
       id: "exec-1",

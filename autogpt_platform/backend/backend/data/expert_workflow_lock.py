@@ -1,4 +1,4 @@
-"""Serialize explicit schedule restarts with removal and archive."""
+"""Serialize explicit schedule restarts with pauses, removal and archive."""
 
 import asyncio
 import contextlib
@@ -12,7 +12,7 @@ from backend.util.exceptions import ConflictError
 
 @contextlib.asynccontextmanager
 async def workflow_trigger_lock(
-    user_id: str, expert_id: str
+    user_id: str, expert_id: str, *, wait: bool = False
 ) -> AsyncIterator[AsyncClusterLock]:
     # An expert can have two installations of one graph. Removal sweeps
     # both, so locking one installation ID would not cover every restart.
@@ -24,8 +24,16 @@ async def workflow_trigger_lock(
         owner_id=uuid4().hex,
         timeout=300,
     )
-    if await lock.try_acquire() != lock.owner_id:
-        raise ConflictError("Could not lock this workflow. Please retry.")
+    # A manual or budget pause should wait out a concurrent resume instead
+    # of racing the scheduler between its eligibility check and the write.
+    attempts = 51 if wait else 1
+    for attempt in range(attempts):
+        owner = await lock.try_acquire()
+        if owner == lock.owner_id:
+            break
+        if owner is None or attempt == attempts - 1:
+            raise ConflictError("Could not lock this workflow. Please retry.")
+        await asyncio.sleep(0.1)
 
     async def renew() -> None:
         while True:

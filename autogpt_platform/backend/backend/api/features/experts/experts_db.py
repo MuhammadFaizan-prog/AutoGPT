@@ -2718,7 +2718,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     if row is None:
         raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
 
-    async with workflow_trigger_lock(user_id, expert_id):
+    async with workflow_trigger_lock(user_id, expert_id) as lock:
         if row.scheduleId:
             await scheduling.delete_workflow_schedule(
                 row.scheduleId, user_id, expert_id
@@ -2731,6 +2731,10 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                 row.LibraryAgent.agentGraphId,
                 except_schedule_id=row.scheduleId,
             )
+        # A long sweep may have outlived its lease. Keep the installation
+        # retryable if another writer could have restarted a trigger.
+        if not await lock.refresh():
+            raise ConflictError("Workflow removal lost its lock. Please retry.")
         await prisma.models.ExpertWorkflow.prisma().delete(where={"id": row.id})
     return stopped
 
@@ -2834,7 +2838,7 @@ async def _archive_expert(user_id: str, expert_id: str) -> None:
     # for the archive. A nonexistent/foreign expert makes the pause a no-op
     # and the archive update below raises the 404. The pause also pauses the
     # expert's memory crons.
-    paused = await scheduling.pause_expert_schedules(
+    paused = await scheduling.pause_locked_expert_schedules(
         user_id, expert_id, reason="Expert archived"
     )
     updated = await prisma.models.Expert.prisma().update_many(

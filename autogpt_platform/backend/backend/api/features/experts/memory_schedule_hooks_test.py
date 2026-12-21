@@ -185,7 +185,7 @@ async def test_a_raised_expert_registers_its_memory_scope(mocker, register, spaw
 
 def _archive(mocker, *, paused: bool, archived_rows: int) -> None:
     mocker.patch.object(
-        scheduling, "pause_expert_schedules", new=AsyncMock(return_value=paused)
+        scheduling, "pause_locked_expert_schedules", new=AsyncMock(return_value=paused)
     )
     expert_client = SimpleNamespace(
         update_many=AsyncMock(return_value=archived_rows),
