@@ -12,7 +12,7 @@ import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test } from "vitest";
-import { PausedSchedules } from "../PausedSchedules";
+import { PausedSchedules } from "../PausedSchedules/PausedSchedules";
 
 const morning: GraphExecutionJobInfo = {
   id: "morning",
@@ -49,6 +49,25 @@ function ScheduleList() {
   const { data } = useGetV1ListExecutionSchedulesForAUser();
   return <PausedSchedules expert={expert} schedules={okData(data) ?? []} />;
 }
+
+test("same-name schedules show the cadence, timezone and selected ID", () => {
+  const evening = {
+    ...morning,
+    id: "evening",
+    cron: "0 18 * * *",
+    timezone: "Europe/Paris",
+  };
+  render(<PausedSchedules expert={expert} schedules={[morning, evening]} />);
+  for (const label of [
+    "Morning report (0 9 * * * UTC, morning)",
+    "Morning report (0 18 * * * Europe/Paris, evening)",
+  ]) {
+    expect(screen.getByText(label)).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: `Resume ${label}` }),
+    ).not.toBeNull();
+  }
+});
 
 test("only paused recurring workflows get a resume action", () => {
   const { rerender } = render(

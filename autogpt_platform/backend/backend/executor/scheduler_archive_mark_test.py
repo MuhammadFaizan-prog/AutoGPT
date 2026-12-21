@@ -8,6 +8,7 @@ a job stored without it reads as unmarked. Races between the writers are in
 in ``api/features/experts/rehire_schedules_test.py``.
 """
 
+import asyncio
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -36,7 +37,16 @@ from backend.util.exceptions import ConflictError, NotFoundError
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "state",
-    ["active", "removed", "reinstalled", "paused", "expired", "paused_at_write"],
+    [
+        "active",
+        "removed",
+        "reinstalled",
+        "paused",
+        "expired",
+        "paused_at_write",
+        "sibling_removed_during_write",
+        "cancelled",
+    ],
 )
 async def test_delayed_resume_checks_the_current_installation(
     tmp_path, mocker, monkeypatch, state
@@ -50,8 +60,8 @@ async def test_delayed_resume_checks_the_current_installation(
         monkeypatch.setenv("DIRECT_URL", "postgresql://db/platform?schema=tenant")
         engine = mocker.patch("backend.data.expert_workflow_lock.create_engine")
         connection = engine.return_value.begin.return_value.__enter__.return_value
-        connection.execute.return_value.first.return_value = (
-            None if state == "paused_at_write" else ("install",)
+        connection.execute.return_value.scalars.return_value = (
+            [] if state == "paused_at_write" else ["install"]
         )
         guard = mocker.MagicMock()
         guard.__aenter__.return_value.refresh = mocker.AsyncMock(
@@ -69,9 +79,37 @@ async def test_delayed_resume_checks_the_current_installation(
             schedules_paused_at=1 if state == "paused" else None,
             workflows=[] if state == "removed" else [workflow],
         )
+        if state == "sibling_removed_during_write":
+            # Removal holds the other installation's row lock. After it
+            # commits, the shared-lock query returns only this installation.
+            expert.workflows.append(mocker.Mock(id="other", graph_id=selected.graph_id))
         db = mocker.patch("backend.executor.scheduler.experts_db")
         db.return_value.get_expert = mocker.AsyncMock(return_value=expert)
-        if state == "active":
+        if state == "cancelled":
+            started = asyncio.Event()
+            release = asyncio.Event()
+
+            async def delayed(write):
+                started.set()
+                await release.wait()
+                return write()
+
+            mocker.patch("backend.executor.scheduler.asyncio.to_thread", delayed)
+            task = asyncio.create_task(
+                scheduler._resume_expert_schedule(USER, "install", selected)
+            )
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                task.cancel()
+                await asyncio.sleep(0)
+                guard.__aexit__.assert_not_awaited()
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            guard.__aexit__.assert_awaited_once()
+            assert stored(scheduler).next_run_time
+        elif state == "active":
             assert await scheduler._resume_expert_schedule(USER, "install", selected)
             assert stored(scheduler).next_run_time
             assert engine.call_args.args[0] == "postgresql://db/platform"
@@ -301,6 +339,26 @@ def test_a_create_sent_again_after_the_archive_paused_it_gets_that_schedule(
         assert replayed.id == schedule_id and replayed.paused_by_expert_archive
 
 
+def test_resume_preserves_large_inputs_and_detects_edits_hidden_by_rounding(tmp_path):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        args = graph_args().model_copy(
+            update={"expert_id": "expert", "input_data": {"n": 9007199254740993}}
+        )
+        add_graph_job(scheduler, kwargs=args.model_dump(mode="json"))
+        assert pause(scheduler)
+        selected = stored(scheduler)
+        displayed = selected.model_copy(update={"input_data": {"n": 9007199254740992}})
+        assert scheduler._resume_schedule(selected.id, USER, expected_graph=displayed)
+        assert stored(scheduler).input_data == args.input_data
+        scheduler.scheduler.remove_job(selected.id, jobstore=STORE)
+        edited = args.model_copy(update={"input_data": displayed.input_data})
+        add_graph_job(scheduler, kwargs=edited.model_dump(mode="json"))
+        assert pause(scheduler)
+        with pytest.raises(NotFoundError):
+            scheduler._resume_schedule(selected.id, USER, expected_graph=displayed)
+        assert not stored(scheduler).next_run_time
+
+
 def test_resume_after_browser_round_trip_keeps_numeric_inputs_but_rejects_booleans(
     tmp_path,
 ):
@@ -314,3 +372,53 @@ def test_resume_after_browser_round_trip_keeps_numeric_inputs_but_rejects_boolea
             scheduler._resume_schedule(selected.id, USER, expected_graph=changed)
         displayed = selected.model_copy(update={"input_data": {"values": [1]}})
         assert scheduler._resume_schedule(selected.id, USER, expected_graph=displayed)
+
+
+@pytest.mark.parametrize("removed", ["validation", "writing", "sweeping"])
+def test_expert_cannot_add_a_job_while_removal_is_sweeping(
+    tmp_path, mocker, monkeypatch, removed
+):
+    from backend.data import expert_workflow_lock
+
+    owner = mocker.patch.object(expert_workflow_lock, "get_redis").return_value
+    owner.set.return_value = False
+    owner.get.return_value = "removing"
+    with sqlite_scheduler(tmp_path) as scheduler:
+        mocker.patch("backend.executor.scheduler.experts_db")
+
+        if removed != "sweeping":
+            owner.set.return_value = True
+        snapshots = iter(
+            [{"workflow"}, set() if removed == "validation" else {"workflow"}]
+        )
+        monkeypatch.setenv("DIRECT_URL", "postgresql://db/platform?schema=tenant")
+        engine = mocker.patch("backend.data.expert_workflow_lock.create_engine")
+        connection = engine.return_value.begin.return_value.__enter__.return_value
+        connection.execute.return_value.scalars.return_value = []
+
+        def immediate(coro):
+            coro.close()
+            if getattr(coro, "__name__", None) == "_installed_workflows":
+                return next(snapshots)
+            return ("owner-org", None)
+
+        mocker.patch("backend.executor.scheduler.run_async", side_effect=immediate)
+        persist = mocker.patch.object(scheduler, "_persist_schedule")
+        expected = {
+            "validation": "workflows changed",
+            "writing": "no longer active",
+            "sweeping": "schedules are changing",
+        }[removed]
+        with pytest.raises(ConflictError, match=expected):
+            scheduler.add_graph_execution_schedule(
+                user_id=USER,
+                graph_id="graph",
+                graph_version=1,
+                cron=CRON,
+                input_data={},
+                input_credentials={},
+                user_timezone="UTC",
+                expert_id="expert",
+            )
+        persist.assert_not_called()
+        assert owner.set.call_args.args[0] == f"expert:workflow-triggers:{USER}:expert"

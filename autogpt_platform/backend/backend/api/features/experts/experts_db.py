@@ -2711,31 +2711,24 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     if expert is None:
         raise ExpertNotFoundError(expert_id)
 
-    row = await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"id": workflow_id, "expertId": expert_id},
-        include={"LibraryAgent": True},
-    )
-    if row is None:
-        raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
-
     async with workflow_trigger_lock(user_id, expert_id) as lock:
-        stopped: list[str] = []
-        if row.LibraryAgent is not None:
-            stopped = await scheduling.suspend_workflow_triggers(
-                user_id,
-                expert_id,
-                row.LibraryAgent.agentGraphId,
-                except_schedule_id=row.scheduleId,
-            )
-        # A failed sweep must not free the installation's ID for an unrelated
-        # job that a removal retry might otherwise delete.
+        # A delayed request must see the installation under the lease,
+        # before it can pause jobs belonging to a later installation.
+        row = await prisma.models.ExpertWorkflow.prisma().find_first(
+            where={"id": workflow_id, "expertId": expert_id},
+            include={"LibraryAgent": True},
+        )
+        if row is None:
+            raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
+
         if not await lock.refresh():
             raise ConflictError("Workflow removal lost its lock. Please retry.")
-        # Lock the installation before deleting its cadence. A successor
-        # cannot resume it in the gap between deletion and unlinking.
-        # Prisma counts time awaiting the Scheduler. Budget for both
-        # 300s deletion attempts plus the usual 30s for database work.
-        timeout = timedelta(seconds=630 if row.scheduleId else 30)
+        # Lock the installation before listing its schedules. A resume or
+        # create holds a shared lock through the job write, even if the Redis
+        # lease expires. It either precedes this sweep or sees the unlink.
+        # Allow a scheduler RPC for the sweep, two deletion attempts and
+        # database work. A timeout rolls back the unlink for a safe retry.
+        timeout = timedelta(seconds=930 if row.scheduleId else 330)
         async with transaction(timeout=timeout) as tx:
             current = await query_raw_with_schema(
                 'SELECT id FROM {schema_prefix}"ExpertWorkflow" '
@@ -2748,6 +2741,17 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
             )
             if not current or not await lock.refresh():
                 raise ConflictError("Workflow changed during removal. Please retry.")
+            stopped: list[str] = []
+            if row.LibraryAgent is not None:
+                stopped = await scheduling.suspend_workflow_triggers(
+                    user_id,
+                    expert_id,
+                    row.LibraryAgent.agentGraphId,
+                    except_schedule_id=row.scheduleId,
+                    lock=lock,
+                )
+            if not await lock.refresh():
+                raise ConflictError("Workflow removal lost its lock. Please retry.")
             # Commit webhook changes and the unlink together. A failed
             # scheduler operation must leave the webhooks available.
             if row.LibraryAgent is not None:

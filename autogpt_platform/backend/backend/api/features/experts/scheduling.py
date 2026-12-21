@@ -38,12 +38,13 @@ from backend.data.model import CredentialsMetaInput
 from backend.data.user import get_user_by_id
 from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import ExpertRunPausedError, NotFoundError
+from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoundError
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 if TYPE_CHECKING:
     from backend.data.graph import GraphModel
+    from backend.executor.cluster_lock import AsyncClusterLock
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -358,6 +359,7 @@ async def suspend_workflow_triggers(
     expert_id: str,
     graph_id: str,
     *,
+    lock: "AsyncClusterLock",
     except_schedule_id: str | None = None,
 ) -> list[str]:
     """Pause the remaining schedules for *graph_id* and name them.
@@ -379,12 +381,16 @@ async def suspend_workflow_triggers(
         for schedule in schedules:
             if schedule.graph_id != graph_id or schedule.id == except_schedule_id:
                 continue
+            if not await lock.refresh():
+                raise ConflictError("Workflow removal lost its lock. Please retry.")
             try:
                 await scheduler.pause_schedule(schedule.id, user_id=user_id)
             except NotFoundError:
                 # Concurrent deletion already stopped this trigger.
                 continue
             stopped.append(schedule.name or schedule.cron or schedule.id)
+    except ConflictError:
+        raise
     except Exception as exc:
         raise ExpertScheduleCleanupError(
             "Some schedules may already be paused. Retry removal to stop all triggers."

@@ -8,9 +8,30 @@ from uuid import uuid4
 from sqlalchemy import column, create_engine, select, table
 from sqlalchemy.pool import NullPool
 
-from backend.data.redis_client import get_redis_async
-from backend.executor.cluster_lock import AsyncClusterLock
+from backend.data.redis_client import get_redis, get_redis_async
+from backend.executor.cluster_lock import AsyncClusterLock, ClusterLock
 from backend.util.exceptions import ConflictError
+
+
+def _trigger_key(user_id: str, expert_id: str) -> str:
+    return f"expert:workflow-triggers:{user_id}:{expert_id}"
+
+
+@contextlib.contextmanager
+def workflow_creation_lock(user_id: str, expert_id: str) -> Iterator[None]:
+    """Keep a new job from appearing after removal has listed its triggers."""
+    lock = ClusterLock(
+        redis=get_redis(),
+        key=_trigger_key(user_id, expert_id),
+        owner_id=uuid4().hex,
+        timeout=300,
+    )
+    if lock.try_acquire() != lock.owner_id:
+        raise ConflictError("Expert schedules are changing. Please retry.")
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 @contextlib.asynccontextmanager
@@ -23,7 +44,7 @@ async def workflow_trigger_lock(
     # installation available for retry until cleanup finishes, as before.
     lock = AsyncClusterLock(
         redis=await get_redis_async(),
-        key=f"expert:workflow-triggers:{user_id}:{expert_id}",
+        key=_trigger_key(user_id, expert_id),
         owner_id=uuid4().hex,
         timeout=300,
     )
@@ -41,14 +62,16 @@ async def workflow_trigger_lock(
         yield lock
     finally:
         heartbeat.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await heartbeat
-        await lock.release()
+        try:
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat
+        finally:
+            await lock.release()
 
 
 @contextlib.contextmanager
 def active_installation(
-    url: str, schema: str, user_id: str, expert_id: str, workflow_id: str
+    url: str, schema: str, user_id: str, expert_id: str, workflow_ids: set[str]
 ) -> Iterator[None]:
     """Keep the pause and installation checks valid through the local job write.
 
@@ -67,11 +90,13 @@ def active_installation(
         schema=schema,
     )
     workflow = table("ExpertWorkflow", column("id"), column("expertId"), schema=schema)
+    if not workflow_ids:
+        raise ConflictError("This workflow is no longer active on the expert.")
     statement = (
         select(workflow.c.id)
         .select_from(workflow.join(expert, workflow.c.expertId == expert.c.id))
         .where(
-            workflow.c.id == workflow_id,
+            workflow.c.id.in_(workflow_ids),
             expert.c.id == expert_id,
             expert.c.ownerUserId == user_id,
             expert.c.isArchived.is_(False),
@@ -79,6 +104,7 @@ def active_installation(
             expert.c.visibility == "PRIVATE",
             expert.c.schedulesPausedAt.is_(None),
         )
+        .order_by(workflow.c.id)
         .with_for_update(read=True)
     )
     engine = create_engine(
@@ -87,6 +113,7 @@ def active_installation(
         connect_args={"connect_timeout": 5, "options": "-c lock_timeout=5000"},
     )
     with engine.begin() as connection:
-        if connection.execute(statement).first() is None:
+        result = connection.execute(statement)
+        if set(result.scalars()) != workflow_ids:
             raise ConflictError("This workflow is no longer active on the expert.")
         yield

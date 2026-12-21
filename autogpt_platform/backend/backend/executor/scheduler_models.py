@@ -8,6 +8,8 @@ scheduler job implementations at import time.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
 
@@ -186,6 +188,8 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     # Why the schedule skips its runs, and since when, while its page should
     # say so: always read from ``runs_skipped``, which no client sees.
     skipped_runs: SkippedRunsView | None = None
+    # A browser cannot echo arbitrary workflow inputs losslessly.
+    input_revision: str | None = None
 
     @model_validator(mode="after")
     def _show_skipped_runs(self) -> "GraphExecutionJobInfo":
@@ -196,8 +200,16 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     def from_db(
         job_args: GraphExecutionJobArgs, job_obj: "JobObj"
     ) -> "GraphExecutionJobInfo":
+        revision = None
+        if job_args.expert_id:
+            inputs = job_args.model_dump(mode="json", include={"input_data"})
+            revision = hashlib.sha256(
+                json.dumps(inputs, sort_keys=True).encode()
+            ).hexdigest()
         return GraphExecutionJobInfo(
-            **_job_info_fields(job_obj), **job_args.model_dump()
+            **_job_info_fields(job_obj),
+            **job_args.model_dump(),
+            input_revision=revision,
         )
 
 

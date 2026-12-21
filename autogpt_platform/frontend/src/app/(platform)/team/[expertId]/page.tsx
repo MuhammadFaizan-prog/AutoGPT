@@ -50,7 +50,7 @@ import { ExpertSettingsSection } from "./components/ExpertSettingsSection";
 import { ExpertSkillsSection } from "./components/ExpertSkillsSection";
 import { ExpertSoulSection } from "./components/ExpertSoulSection";
 import { ExpertWorkflowsSection } from "./components/ExpertWorkflowsSection";
-import { PausedSchedules } from "./components/PausedSchedules";
+import { PausedSchedules } from "./components/PausedSchedules/PausedSchedules";
 import { useExpertDetailPage } from "./useExpertDetailPage";
 
 const MAIN_CLASS =

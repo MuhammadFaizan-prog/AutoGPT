@@ -129,7 +129,11 @@ from backend.copilot.turn_queue import TurnRefusal, turn_refusal
 from backend.data.api_activity import no_plan_report_enabled
 from backend.data.db_accessors import experts_db, orgs_db
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
-from backend.data.expert_workflow_lock import active_installation, workflow_trigger_lock
+from backend.data.expert_workflow_lock import (
+    active_installation,
+    workflow_creation_lock,
+    workflow_trigger_lock,
+)
 from backend.data.memory_schedule import ScopeRunKind
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.redis_client import get_redis_async
@@ -2895,10 +2899,26 @@ def _as_json(args: dict[str, Any]) -> str:
     return json.dumps(args, sort_keys=True)
 
 
+async def _installed_workflows(user_id: str, expert_id: str, graph_id: str) -> set[str]:
+    expert = await experts_db().get_expert(user_id, expert_id)
+    if expert is None:
+        raise ConflictError("The expert is no longer active.")
+    return {w.id for w in expert.workflows if w.graph_id == graph_id}
+
+
 def _selection_json(args: dict[str, Any]) -> str:
     """A browser sends 1.0 back as 1. Keep booleans distinct from numbers."""
 
     def normalize(value: Any) -> Any:
+        if (
+            args.get("input_revision")
+            and isinstance(value, int)
+            and abs(value) >= 2**53
+        ):
+            try:
+                return int(float(value))
+            except OverflowError:
+                return value
         if isinstance(value, float) and value.is_integer():
             return int(value)
         if isinstance(value, dict):
@@ -2907,6 +2927,11 @@ def _selection_json(args: dict[str, Any]) -> str:
             return [normalize(v) for v in value]
         return value
 
+    if args.get("input_revision"):
+        # The exact revision still distinguishes edits that round to the
+        # same JavaScript number. Only relax the browser's copy of inputs.
+        args = {**args, "input_data": normalize(args["input_data"])}
+        return _as_json(args)
     return _as_json(normalize(args))
 
 
@@ -3837,6 +3862,13 @@ class Scheduler(AppService):
             if replayed is not None:
                 return replayed
 
+        # Chat can also schedule a graph with no installation. Distinguish
+        # that case from an installation removed while validation was in flight.
+        installations = (
+            run_async(_installed_workflows(user_id, expert_id, graph_id))
+            if expert_id
+            else set()
+        )
         # Validate the graph before scheduling to prevent runtime failures
         # We don't need the return value, just want the validation to run
         run_async(
@@ -3858,13 +3890,30 @@ class Scheduler(AppService):
             )
 
         try:
-            job = self._persist_schedule(
-                dispatch_func=execute_graph,
-                job_args=job_args,
-                trigger=trigger,
-                name=name,
-                replace_existing=False,
-            )
+            with (
+                workflow_creation_lock(user_id, expert_id)
+                if expert_id
+                else nullcontext()
+            ):
+                if expert_id and installations != run_async(
+                    _installed_workflows(user_id, expert_id, graph_id)
+                ):
+                    raise ConflictError("Installed workflows changed. Please retry.")
+                if expert_id and installations:
+                    schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
+                    guard = active_installation(
+                        url, schema, user_id, expert_id, installations
+                    )
+                else:
+                    guard = nullcontext()
+                with guard:
+                    job = self._persist_schedule(
+                        dispatch_func=execute_graph,
+                        job_args=job_args,
+                        trigger=trigger,
+                        name=name,
+                        replace_existing=False,
+                    )
         except ConflictingIdError:
             # Sent again while this copy validated, and that one got in first.
             replayed = self._replayed_graph_schedule(job_args, trigger)
@@ -4332,15 +4381,37 @@ class Scheduler(AppService):
                 or not await lock.refresh()
             ):
                 raise ConflictError("This workflow is no longer active on the expert.")
-            # The scheduler may use a different store for jobs than for
-            # platform data. Always lock the platform installation.
-            schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
-            with active_installation(
-                url, schema, user_id, expected_graph.expert_id, workflow_id
-            ):
-                return self._resume_schedule(
-                    expected_graph.id, user_id, expected_graph=expected_graph
-                )
+            expert_id = expected_graph.expert_id
+            # Removal sweeps every schedule for the graph. Its other
+            # installations must still exist when the job is written, even
+            # if a Redis lease expires during the sweep.
+            installations = {
+                w.id for w in expert.workflows if w.graph_id == expected_graph.graph_id
+            }
+
+            def resume_if_active() -> bool:
+                # Lock and write on the same worker. Waiting on PostgreSQL
+                # must not block the scheduler loop or Redis heartbeat.
+                schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
+                with active_installation(
+                    url, schema, user_id, expert_id, installations
+                ):
+                    return self._resume_schedule(
+                        expected_graph.id, user_id, expected_graph=expected_graph
+                    )
+
+            # Cancelling the RPC cannot interrupt an active worker. Keep the
+            # lease and heartbeat until the job write has actually finished.
+            write = asyncio.create_task(asyncio.to_thread(resume_if_active))
+            cancelled = False
+            while not write.done():
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    cancelled = True
+            if cancelled:
+                raise asyncio.CancelledError
+            return write.result()
 
     @expose
     def resume_execution_schedule(
@@ -4379,7 +4450,13 @@ class Scheduler(AppService):
                 # A deleted schedule's id can be reused, even by the same owner.
                 # Compare the selected workflow under the write lock, ignoring
                 # state that a pause, resume or skipped run changes.
-                fields = _GRAPH_CREATE_FIELDS | {"id", "name", "timezone", "generation"}
+                fields = _GRAPH_CREATE_FIELDS | {
+                    "id",
+                    "name",
+                    "timezone",
+                    "generation",
+                    "input_revision",
+                }
                 if not isinstance(info, GraphExecutionJobInfo) or _selection_json(
                     info.model_dump(mode="json", include=fields)
                 ) != _selection_json(
