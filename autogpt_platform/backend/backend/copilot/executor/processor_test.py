@@ -689,6 +689,8 @@ class TestExecuteAsyncAclose:
         class SavingStream(_TrackedStream):
             async def aclose(self) -> None:
                 await save_final_turn(save(), engine.call_args.kwargs["on_turn_saved"])
+                # Let the background callback run before completion.
+                await asyncio.sleep(0)
                 await super().aclose()
 
         published = SavingStream(events=[MagicMock()])
@@ -726,6 +728,7 @@ class TestExecuteAsyncAclose:
         chunk.assert_awaited_once()
         assert isinstance(chunk.await_args.args[1], StreamStatus)
         mark.assert_awaited_once()
+        assert mark.await_args.kwargs["turn_saved"] is True
         redis.delete.assert_not_awaited()
         if not should_refresh:
             deliver.assert_not_awaited()
@@ -1502,6 +1505,7 @@ async def test_a_refused_owners_turn_ends_before_anything_runs(
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="scheduled",
+        turn_saved=False,
     )
     alert.assert_not_called()
 
@@ -1569,6 +1573,7 @@ async def test_unowned_expert_session_fails_before_engine_work() -> None:
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -1645,6 +1650,7 @@ async def test_expert_tenancy_errors_publish_actionable_copy(
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2343,6 +2349,7 @@ async def test_codex_release_failure_does_not_fail_successful_turn():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2400,6 +2407,7 @@ async def test_codex_checkpoint_failure_fails_closed_after_successful_turn():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2438,6 +2446,7 @@ async def test_codex_queue_route_mismatch_fails_before_credential_acquire():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2483,6 +2492,7 @@ async def test_codex_entitlement_is_checked_before_credential_acquire():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2534,6 +2544,7 @@ async def test_codex_busy_credential_fails_closed_without_platform_fallback():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.copilot.turn_save import save_final_turn
+from backend.copilot.turn_save import TurnSaveTracker, save_final_turn
 from backend.util.exceptions import RedisError
 
 
@@ -126,3 +126,33 @@ async def test_refresh_can_finish_after_cancel_once_rows_are_saved() -> None:
             await driver
     await asyncio.wait_for(refreshed.wait(), timeout=5)
     assert order == ["saved", "cached", "refresh"]
+
+
+@pytest.mark.asyncio
+async def test_only_the_latest_continuation_can_confirm_a_stopped_turn():
+    notify = AsyncMock()
+    first = TurnSaveTracker(notify)
+    await first()
+    assert first.saved
+    second = first.continuation()
+    assert not first.saved
+    # A delayed callback belonging to the first write cannot confirm the next.
+    await first()
+    assert not first.saved
+    notify.assert_awaited_once()
+    await second()
+    assert first.saved
+    assert notify.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_commit_is_visible_before_the_notification_task_runs():
+    delivered = asyncio.Event()
+
+    async def notify():
+        delivered.set()
+
+    saved = TurnSaveTracker(notify)
+    await save_final_turn(AsyncMock()(), saved)
+    assert saved.saved
+    await asyncio.wait_for(delivered.wait(), timeout=5)

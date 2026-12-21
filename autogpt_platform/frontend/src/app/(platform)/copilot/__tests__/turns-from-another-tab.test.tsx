@@ -261,6 +261,53 @@ it(
           type: "copilot_completion",
           event: "session_completed",
           cancelled: true,
+          turn_saved: true,
+          turn_id: "already-saved",
+        });
+        readSucceeded = true;
+        window.dispatchEvent(new Event("focus"));
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(reread).toHaveBeenCalledTimes(1);
+      reread.mockClear();
+      readSucceeded = false;
+      act(() => {
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "reordered",
+        });
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          cancelled: true,
+          turn_id: "reordered",
+        });
+        // Both immediate reads failed. Focus retries until one succeeds.
+        window.dispatchEvent(new Event("focus"));
+        readSucceeded = true;
+        vi.advanceTimersByTime(15_000);
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(reread).toHaveBeenCalledTimes(3);
+      reread.mockClear();
+      readSucceeded = false;
+      act(() => {
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "missed-completion",
+        });
+        vi.advanceTimersByTime(10_000);
+        readSucceeded = true;
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(reread).toHaveBeenCalledTimes(2);
+      act(() => {
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          cancelled: true,
           turn_id: "new",
         });
         notify({
@@ -292,7 +339,22 @@ it(
         vi.advanceTimersByTime(30_000);
       });
       expect(reread).toHaveBeenCalledTimes(2);
+      // The first turn never delivered its save hint. Exhaust its timers,
+      // then miss a different turn's completion while disconnected.
+      act(() => {
+        vi.advanceTimersByTime(600_000);
+      });
       readSucceeded = false;
+      reread.mockClear();
+      act(() => {
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "later",
+        });
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(reread).toHaveBeenCalledTimes(2);
       act(() => {
         notify({
           type: "copilot_refresh",
@@ -305,7 +367,7 @@ it(
         vi.advanceTimersByTime(60_000);
         window.dispatchEvent(new Event("focus"));
       });
-      expect(reread).toHaveBeenCalledTimes(2);
+      expect(reread).toHaveBeenCalledTimes(3);
       readSucceeded = true;
       reread.mockClear();
       act(() => {

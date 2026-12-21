@@ -86,6 +86,7 @@ from backend.copilot.tools.agent_browser import (
 from backend.copilot.trial_cost_context import trial_cost_context
 from backend.copilot.trial_reads import SharedTrialReads, trial_reads_shared
 from backend.copilot.turn_pause import TurnPause, pause_from_part
+from backend.copilot.turn_save import TurnSaveTracker
 from backend.copilot.turn_tracing import (
     MODEL_OUTPUT_CHUNKS,
     TurnTrace,
@@ -815,6 +816,7 @@ class CoPilotProcessor:
         last_refresh = time.monotonic()
         refresh_interval = 30.0  # Refresh lock every 30 seconds
         error_msg = None
+        save_tracker: TurnSaveTracker | None = None
         # Re-published with the error: the client keys its dialogs on the code.
         error_code: str | None = None
         credential_lease = None
@@ -1181,6 +1183,7 @@ class CoPilotProcessor:
                         entry.session_id, entry.turn_id
                     )
 
+            save_tracker = TurnSaveTracker(on_turn_saved)
             raw_stream = stream_fn(
                 session_id=entry.session_id,
                 message=entry.message or None,
@@ -1203,7 +1206,7 @@ class CoPilotProcessor:
                 ),
                 credential_lease=credential_lease,
                 session=session,
-                on_turn_saved=on_turn_saved,
+                on_turn_saved=save_tracker,
             )
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
@@ -1317,6 +1320,7 @@ class CoPilotProcessor:
                             # A turn that failed before its session loaded
                             # has only the entry to go by.
                             turn_origin=turn.origin or turn_origin(entry),
+                            turn_saved=save_tracker is not None and save_tracker.saved,
                         )
                     )
                 except Exception as mark_err:

@@ -1136,6 +1136,7 @@ async def mark_session_completed(
     skip_error_publish: bool = False,
     turn_id: str = "",
     turn_origin: str | None = None,
+    turn_saved: bool = False,
 ) -> bool:
     """Mark a session as completed, then publish StreamFinish.
 
@@ -1161,6 +1162,7 @@ async def mark_session_completed(
             published to the stream (e.g. via stream_and_publish).
         turn_id: The finishing turn. When given, a session whose meta already
             belongs to a later turn is left alone.
+        turn_saved: The final database write completed before this notice.
         turn_origin: What started the turn, passed on with the completion
             notification so a phone push can skip turns nobody sent.
 
@@ -1335,9 +1337,10 @@ async def mark_session_completed(
                             type="copilot_completion",
                             event="session_completed",
                             session_id=session_id,
-                            turn_id=parsed.turn_id or turn_id or None,
+                            turn_id=turn_id or None,
                             status=status,
                             cancelled=error_message == CANCELLED_MESSAGE,
+                            turn_saved=turn_saved,
                             turn_origin=turn_origin,
                         ),
                     )

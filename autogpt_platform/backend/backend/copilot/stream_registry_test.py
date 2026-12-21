@@ -419,16 +419,24 @@ async def test_mark_session_completed_skip_error_publish_emits_no_stream_error()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "error_message, cancelled",
-    [("Operation cancelled", True), ("Boom", False), (None, False)],
-    ids=["stopped", "failed", "completed"],
+    "error_message, cancelled, legacy",
+    [
+        ("Operation cancelled", True, False),
+        ("Boom", False, False),
+        (None, False, False),
+        ("Operation cancelled", True, True),
+    ],
+    ids=["stopped", "failed", "completed", "legacy"],
 )
 async def test_the_completion_notice_says_whether_the_person_stopped_the_turn(
-    error_message, cancelled
+    error_message, cancelled, legacy
 ):
     """A phone push must not tell someone who pressed Stop that the turn
     went wrong, so the notice carries the Stop apart from a failure."""
-    fake_redis = _FakeRedis({"status": "running", "turn_id": "turn-1", "user_id": "u1"})
+    meta = {"status": "running", "user_id": "u1"}
+    if not legacy:
+        meta["turn_id"] = "turn-1"
+    fake_redis = _FakeRedis(meta)
     with (
         patch.object(
             stream_registry, "get_redis_async", new=AsyncMock(return_value=fake_redis)
@@ -451,10 +459,14 @@ async def test_the_completion_notice_says_whether_the_person_stopped_the_turn(
         patch.object(stream_registry.after_turn, "run_after_turn", new=AsyncMock()),
     ):
         await stream_registry.mark_session_completed(
-            "sess-1", error_message=error_message
+            "sess-1",
+            error_message=error_message,
+            turn_saved=cancelled,
+            turn_id="turn-1" if legacy else "",
         )
 
     event = stream_registry._notification_bus.publish.await_args.args[0]
+    assert event.payload.turn_saved is cancelled
     assert event.payload.cancelled is cancelled
     assert event.payload.turn_id == "turn-1"
 

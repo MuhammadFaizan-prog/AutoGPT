@@ -97,7 +97,7 @@ from backend.copilot.tool_display import tool_calls_for_provider
 from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
-from backend.copilot.turn_save import TurnSaved
+from backend.copilot.turn_save import TurnSaved, TurnSaveTracker
 from backend.data.db_accessors import chat_db
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
@@ -7781,6 +7781,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # the original ``file_ids`` / ``context`` metadata (sentry
             # r3105523410 — text-only requeue silently stripped it).
             _auto_requeued = False
+            if isinstance(on_turn_saved, TurnSaveTracker):
+                on_turn_saved = on_turn_saved.continuation()
             _first_auto_event = True
             # The continuation reads its expert again instead of reusing the
             # turn's check: the user may have archived the expert since.
