@@ -1352,29 +1352,39 @@ async def mark_session_completed(
 
 async def notify_stopped_turn_saved(session_id: str, turn_id: str) -> None:
     """Wake readers after a Stop that closed the turn before its last save."""
-    session = await get_session(session_id)
-    if (
-        not session
-        or not session.user_id
-        or session.turn_id != turn_id
-        or session.status != "failed"
-    ):
-        return
+    # The notification is a read hint, so a duplicate is harmless. Recheck
+    # ownership on every attempt in case the next turn has already started.
+    for attempt in range(3):
+        try:
+            session = await get_session(session_id)
+            if (
+                not session
+                or not session.user_id
+                or session.turn_id != turn_id
+                or session.status != "failed"
+            ):
+                return
 
-    # WebSocket only. Completion already released the locks, dispatched the
-    # queue and notified the owner. Another push would duplicate that work.
-    await _notification_bus.publish_event(
-        NotificationEvent(
-            user_id=session.user_id,
-            payload=CopilotRefreshPayload(
-                type="copilot_refresh",
-                event="stopped_turn_saved",
-                session_id=session_id,
-                turn_id=turn_id,
-            ),
-        ),
-        session.user_id,
-    )
+            # WebSocket only. Completion already released the locks, dispatched the
+            # queue and notified the owner. Another push would duplicate that work.
+            await _notification_bus.publish_event(
+                NotificationEvent(
+                    user_id=session.user_id,
+                    payload=CopilotRefreshPayload(
+                        type="copilot_refresh",
+                        event="stopped_turn_saved",
+                        session_id=session_id,
+                        turn_id=turn_id,
+                    ),
+                ),
+                session.user_id,
+                raise_on_error=True,
+            )
+            return
+        except (RedisError, OSError):
+            if attempt == 2:
+                raise
+            await asyncio.sleep(0.2 * (2**attempt))
 
 
 async def _trim_to_last_checkpoint(redis: Any, turn_id: str) -> None:

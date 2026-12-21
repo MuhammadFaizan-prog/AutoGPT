@@ -37,17 +37,22 @@ async def test_saved_rows_refresh_after_backfills_even_on_cancellation(cancel):
     driver = asyncio.create_task(
         save_final_turn(AsyncMock()(), notify, backfill=backfill)
     )
-    await asyncio.wait_for(repairing.wait(), timeout=5)
-    await asyncio.sleep(0)
-    assert not saved.is_set()
-    if cancel:
-        driver.cancel()
-        with pytest.raises(asyncio.CancelledError):
+    try:
+        await asyncio.wait_for(repairing.wait(), timeout=5)
+        await asyncio.sleep(0)
+        assert not saved.is_set()
+        if cancel:
+            driver.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await driver
+        else:
+            release.set()
             await driver
-    else:
-        release.set()
-        await driver
-    await asyncio.wait_for(saved.wait(), timeout=5)
+        await asyncio.wait_for(saved.wait(), timeout=5)
+    finally:
+        if not driver.done():
+            driver.cancel()
+            await asyncio.gather(driver, return_exceptions=True)
 
 
 @pytest.mark.asyncio

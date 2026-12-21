@@ -1021,3 +1021,34 @@ class TestCompletionOnRealRedis:
             )
 
         assert closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read", "publish", "successor", "offline"])
+async def test_stopped_refresh_rechecks_ownership_after_a_transient_failure(
+    mocker, failure
+):
+    stopped = mocker.Mock(user_id="user-1", turn_id="turn-1", status="failed")
+    successor = mocker.Mock(user_id="user-1", turn_id="turn-2", status="running")
+    read = mocker.patch.object(stream_registry, "get_session", new_callable=AsyncMock)
+    read.side_effect = [
+        RedisError() if failure == "read" else stopped,
+        successor if failure == "successor" else stopped,
+        stopped,
+    ]
+    publish = mocker.patch.object(
+        stream_registry._notification_bus, "publish_event", new_callable=AsyncMock
+    )
+    if failure == "offline":
+        publish.side_effect = RedisError()
+        with pytest.raises(RedisError):
+            await stream_registry.notify_stopped_turn_saved("session", "turn-1")
+        assert publish.await_count == 3
+        return
+
+    if failure != "read":
+        publish.side_effect = [RedisError(), None]
+    await stream_registry.notify_stopped_turn_saved("session", "turn-1")
+    assert read.await_count == 2
+    assert publish.await_count == (2 if failure == "publish" else 1)
+    assert publish.await_args.kwargs == {"raise_on_error": True}

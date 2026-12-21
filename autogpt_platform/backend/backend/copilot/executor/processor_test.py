@@ -682,7 +682,8 @@ class TestExecuteAsyncAclose:
         async def save() -> None:
             order.append("saved")
 
-        async def deliver_refresh(event, channel) -> None:
+        async def deliver_refresh(event, channel, *, raise_on_error) -> None:
+            assert raise_on_error
             order.append("refresh")
 
         class SavingStream(_TrackedStream):
