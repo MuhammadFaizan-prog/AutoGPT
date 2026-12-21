@@ -264,6 +264,12 @@ it(
           turn_id: "new",
         });
         notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          cancelled: true,
+          turn_id: "old",
+        });
+        notify({
           type: "copilot_refresh",
           event: "stopped_turn_saved",
           turn_id: "old",
@@ -275,6 +281,8 @@ it(
           cancelled: false,
         });
       });
+      // A successful read after the older save can precede the newer write.
+      readSucceeded = true;
       reread.mockClear();
       act(() => {
         vi.advanceTimersByTime(10_000);
@@ -284,6 +292,7 @@ it(
         vi.advanceTimersByTime(30_000);
       });
       expect(reread).toHaveBeenCalledTimes(2);
+      readSucceeded = false;
       act(() => {
         notify({
           type: "copilot_refresh",

@@ -20,7 +20,9 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
     const chat = runtime;
     // Stop can finish before the DB write. Back off after the first read,
     // keeping a focus fallback if the saved notification never arrives.
-    let pendingTurn: string | undefined;
+    // Completions can arrive out of order. One session read covers all
+    // confirmed writes, but an older turn cannot acknowledge a newer one.
+    const pendingTurns = new Set<string | undefined>();
     let savedRead: (() => boolean) | undefined;
     let followUp: number | undefined;
     function checkStoppedTurn() {
@@ -39,7 +41,7 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
       }, delay);
     }
     function clearFollowUp() {
-      pendingTurn = undefined;
+      pendingTurns.clear();
       savedRead = undefined;
       window.clearTimeout(followUp);
       window.removeEventListener("focus", checkStoppedTurn);
@@ -50,17 +52,26 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
         notification.type === "copilot_completion" &&
         notification.cancelled === true
       ) {
-        clearFollowUp();
-        pendingTurn =
-          typeof notification.turn_id === "string"
-            ? notification.turn_id
-            : undefined;
+        window.clearTimeout(followUp);
+        savedRead = undefined;
+        // A missing ID or a long run of lost hints keeps the focus fallback
+        // until unmount without retaining an unbounded history of turn IDs.
+        if (
+          pendingTurns.size >= 32 ||
+          typeof notification.turn_id !== "string"
+        ) {
+          pendingTurns.clear();
+          pendingTurns.add(undefined);
+        } else if (!pendingTurns.has(undefined)) {
+          pendingTurns.add(notification.turn_id);
+        }
         retry(0);
         window.addEventListener("focus", checkStoppedTurn);
       } else if (
         notification.type === "copilot_refresh" &&
-        pendingTurn &&
-        notification.turn_id === pendingTurn
+        typeof notification.turn_id === "string" &&
+        pendingTurns.delete(notification.turn_id) &&
+        pendingTurns.size === 0
       ) {
         // A hint confirms the write, not the read. A delayed notification
         // from another turn cannot retire the pending recovery.
