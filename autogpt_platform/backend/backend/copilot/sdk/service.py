@@ -7502,7 +7502,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             )
             try:
                 await asyncio.shield(
-                    upsert_chat_session(session, on_db_saved=on_turn_saved)
+                    upsert_chat_session(session)
+                    if on_turn_saved is None
+                    else upsert_chat_session(session, on_db_saved=on_turn_saved)
                 )
                 logger.info(
                     "%s Session persisted in finally with %d messages",
