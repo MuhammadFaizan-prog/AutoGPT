@@ -129,7 +129,7 @@ from backend.copilot.turn_queue import TurnRefusal, turn_refusal
 from backend.data.api_activity import no_plan_report_enabled
 from backend.data.db_accessors import experts_db, orgs_db
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
-from backend.data.expert_workflow_lock import workflow_trigger_lock
+from backend.data.expert_workflow_lock import active_installation, workflow_trigger_lock
 from backend.data.memory_schedule import ScopeRunKind
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.redis_client import get_redis_async
@@ -4315,9 +4315,14 @@ class Scheduler(AppService):
                 or not await lock.refresh()
             ):
                 raise ConflictError("This workflow is no longer active on the expert.")
-            return self._resume_schedule(
-                expected_graph.id, user_id, expected_graph=expected_graph
-            )
+            # Acquire the reentrant jobstore lock before borrowing a platform
+            # connection so concurrent resumes cannot exhaust the pool.
+            with self._jobstore_locked(), active_installation(
+                self._execution_jobstore, user_id, expected_graph.expert_id, workflow_id
+            ):
+                return self._resume_schedule(
+                    expected_graph.id, user_id, expected_graph=expected_graph
+                )
 
     @expose
     def resume_execution_schedule(

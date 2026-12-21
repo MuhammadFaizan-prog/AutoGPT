@@ -35,7 +35,8 @@ from backend.util.exceptions import ConflictError, NotFoundError
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "state", ["active", "removed", "reinstalled", "paused", "expired"]
+    "state",
+    ["active", "removed", "reinstalled", "paused", "expired", "paused_at_write"],
 )
 async def test_delayed_resume_checks_the_current_installation(tmp_path, mocker, state):
     with sqlite_scheduler(tmp_path) as scheduler:
@@ -43,6 +44,14 @@ async def test_delayed_resume_checks_the_current_installation(tmp_path, mocker, 
         add_graph_job(scheduler, kwargs=args.model_dump(mode="json"))
         assert pause(scheduler)
         selected = stored(scheduler)
+        # The SQLite jobstore in this fixture contains no platform tables.
+        store = mocker.MagicMock()
+        store.jobs_t.schema = None
+        connection = store.engine.begin.return_value.__enter__.return_value
+        connection.execute.return_value.first.return_value = (
+            None if state == "paused_at_write" else ("install",)
+        )
+        mocker.patch.object(scheduler, "_execution_jobstore", store, create=True)
         guard = mocker.MagicMock()
         guard.__aenter__.return_value.refresh = mocker.AsyncMock(
             return_value=state != "expired"

@@ -2719,10 +2719,6 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
 
     async with workflow_trigger_lock(user_id, expert_id) as lock:
-        if row.scheduleId:
-            await scheduling.delete_workflow_schedule(
-                row.scheduleId, user_id, expert_id
-            )
         stopped: list[str] = []
         if row.LibraryAgent is not None:
             stopped = await scheduling.suspend_workflow_triggers(
@@ -2731,11 +2727,23 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                 row.LibraryAgent.agentGraphId,
                 except_schedule_id=row.scheduleId,
             )
-        # A long sweep may have outlived its lease. Keep the installation
-        # retryable if another writer could have restarted a trigger.
+        # A failed sweep must not free the installation's ID for an unrelated
+        # job that a removal retry might otherwise delete.
         if not await lock.refresh():
             raise ConflictError("Workflow removal lost its lock. Please retry.")
-        await prisma.models.ExpertWorkflow.prisma().delete(where={"id": row.id})
+        if row.scheduleId:
+            await scheduling.delete_workflow_schedule(
+                row.scheduleId, user_id, expert_id
+            )
+        # Fence the unlink against a successor even if our Redis lease lapses
+        # after the final ownership check. No scheduler RPC runs in this tx.
+        async with transaction() as tx:
+            await tx.query_raw(
+                'SELECT id FROM "ExpertWorkflow" WHERE id = $1 FOR UPDATE', row.id
+            )
+            if not await lock.refresh():
+                raise ConflictError("Workflow removal lost its lock. Please retry.")
+            await tx.expertworkflow.delete(where={"id": row.id})
     return stopped
 
 
@@ -2826,19 +2834,12 @@ async def resolve_attributable_expert(
 
 
 async def archive_expert(user_id: str, expert_id: str) -> None:
-    # An explicit resume either finishes before the archive sweep or sees
-    # the already archived expert when the scheduler checks the installation.
-    async with workflow_trigger_lock(user_id, expert_id):
-        await _archive_expert(user_id, expert_id)
-
-
-async def _archive_expert(user_id: str, expert_id: str) -> None:
     # Pause BEFORE flipping isArchived: pause_expert_schedules refuses
     # archived rows, and pausing first still records the pause event + stamp
     # for the archive. A nonexistent/foreign expert makes the pause a no-op
     # and the archive update below raises the 404. The pause also pauses the
     # expert's memory crons.
-    paused = await scheduling.pause_locked_expert_schedules(
+    paused = await scheduling.pause_expert_schedules(
         user_id, expert_id, reason="Expert archived"
     )
     updated = await prisma.models.Expert.prisma().update_many(

@@ -638,23 +638,3 @@ async def test_a_failed_thread_post_does_not_change_the_decision(mocker) -> None
 
     with pytest.raises(ExpertRunPausedError, match="daily"):
         await scheduling.enforce_expert_run_budget("owner", "expert-1")
-
-
-@pytest.mark.asyncio
-async def test_pause_waits_for_the_schedule_writer(mocker) -> None:
-    from backend.data import expert_workflow_lock
-
-    lock = mocker.MagicMock(owner_id="pause")
-    lock.try_acquire = AsyncMock(side_effect=["resume", "pause"])
-    lock.release = AsyncMock()
-    mocker.patch.object(expert_workflow_lock, "get_redis_async", new=AsyncMock())
-    mocker.patch.object(expert_workflow_lock, "AsyncClusterLock", return_value=lock)
-
-    async def write_pause(*args):
-        assert lock.try_acquire.await_count == 2
-        lock.release.assert_not_awaited()
-        return True
-
-    mocker.patch.object(scheduling, "pause_locked_expert_schedules", new=write_pause)
-    assert await scheduling.pause_expert_schedules("owner", "expert-1", "budget")
-    lock.release.assert_awaited_once()

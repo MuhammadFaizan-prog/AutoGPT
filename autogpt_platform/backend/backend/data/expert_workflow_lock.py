@@ -1,9 +1,12 @@
-"""Serialize explicit schedule restarts with pauses, removal and archive."""
+"""Serialize explicit schedule restarts with workflow removal."""
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from uuid import uuid4
+
+from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
+from sqlalchemy import column, select, table
 
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
@@ -12,7 +15,7 @@ from backend.util.exceptions import ConflictError
 
 @contextlib.asynccontextmanager
 async def workflow_trigger_lock(
-    user_id: str, expert_id: str, *, wait: bool = False
+    user_id: str, expert_id: str
 ) -> AsyncIterator[AsyncClusterLock]:
     # An expert can have two installations of one graph. Removal sweeps
     # both, so locking one installation ID would not cover every restart.
@@ -24,16 +27,8 @@ async def workflow_trigger_lock(
         owner_id=uuid4().hex,
         timeout=300,
     )
-    # A manual or budget pause should wait out a concurrent resume instead
-    # of racing the scheduler between its eligibility check and the write.
-    attempts = 51 if wait else 1
-    for attempt in range(attempts):
-        owner = await lock.try_acquire()
-        if owner == lock.owner_id:
-            break
-        if owner is None or attempt == attempts - 1:
-            raise ConflictError("Could not lock this workflow. Please retry.")
-        await asyncio.sleep(0.1)
+    if await lock.try_acquire() != lock.owner_id:
+        raise ConflictError("Could not lock this workflow. Please retry.")
 
     async def renew() -> None:
         while True:
@@ -49,3 +44,45 @@ async def workflow_trigger_lock(
         with contextlib.suppress(asyncio.CancelledError):
             await heartbeat
         await lock.release()
+
+
+@contextlib.contextmanager
+def active_installation(
+    store: SQLAlchemyJobStore, user_id: str, expert_id: str, workflow_id: str
+) -> Iterator[None]:
+    """Keep the pause and installation checks valid through the local job write.
+
+    The execution store is in the platform database. A pause or archive writes
+    the expert row and removal locks the installation before unlinking it. None
+    of those database stops should depend on Redis being available to pause.
+    """
+    schema = store.jobs_t.schema
+    expert = table(
+        "Expert",
+        column("id"),
+        column("ownerUserId"),
+        column("isArchived"),
+        column("isTemplate"),
+        column("visibility"),
+        column("schedulesPausedAt"),
+        schema=schema,
+    )
+    workflow = table("ExpertWorkflow", column("id"), column("expertId"), schema=schema)
+    statement = (
+        select(workflow.c.id)
+        .select_from(workflow.join(expert, workflow.c.expertId == expert.c.id))
+        .where(
+            workflow.c.id == workflow_id,
+            expert.c.id == expert_id,
+            expert.c.ownerUserId == user_id,
+            expert.c.isArchived.is_(False),
+            expert.c.isTemplate.is_(False),
+            expert.c.visibility == "PRIVATE",
+            expert.c.schedulesPausedAt.is_(None),
+        )
+        .with_for_update(read=True)
+    )
+    with store.engine.begin() as connection:
+        if connection.execute(statement).first() is None:
+            raise ConflictError("This workflow is no longer active on the expert.")
+        yield

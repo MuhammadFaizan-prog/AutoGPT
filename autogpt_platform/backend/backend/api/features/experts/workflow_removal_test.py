@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,6 +12,13 @@ from backend.util.exceptions import ConflictError, NotFoundError
 
 @pytest.fixture(autouse=True)
 def trigger_lock(mocker):
+    @asynccontextmanager
+    async def transaction():
+        yield SimpleNamespace(
+            query_raw=AsyncMock(), expertworkflow=prisma.models.ExpertWorkflow.prisma()
+        )
+
+    mocker.patch.object(experts_db, "transaction", transaction)
     context = MagicMock()
     context.__aenter__.return_value.refresh = AsyncMock(return_value=True)
     return mocker.patch.object(
@@ -70,7 +78,9 @@ async def test_remove_workflow_preserves_row_until_schedule_is_deleted(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [None, "list", "pause", "lost-lock"])
+@pytest.mark.parametrize(
+    "failure", [None, "list", "pause", "lost-lock", "lost-before-unlink"]
+)
 async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
     failure, trigger_lock
 ):
@@ -132,9 +142,10 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
         patch.object(prisma.models.AgentPreset, "prisma", return_value=preset_client),
         patch.object(scheduling, "get_scheduler_client", return_value=scheduler),
     ):
-        if failure == "lost-lock":
-            trigger_lock.return_value.__aenter__.return_value.refresh.return_value = (
-                False
+        if failure in ("lost-lock", "lost-before-unlink"):
+            guard = trigger_lock.return_value.__aenter__.return_value
+            guard.refresh.side_effect = (
+                [False] if failure == "lost-lock" else [True, False]
             )
             with pytest.raises(ConflictError):
                 await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
@@ -152,6 +163,7 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
             operation.side_effect = RuntimeError("scheduler down")
             with pytest.raises(ExpertScheduleCleanupError):
                 await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
+            scheduler.delete_schedule.assert_not_awaited()
             workflow_client.delete.assert_not_awaited()
             return
         stopped = await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
