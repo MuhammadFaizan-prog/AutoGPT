@@ -54,6 +54,9 @@ class GraphExecutionJobArgs(BaseModel):
     # every execution this schedule fires. Optional for backward compat
     # with rows persisted before expert attribution.
     expert_id: str | None = None
+    # Generated only on creation. Reusing a deleted job's request ID does
+    # not authorize an old resume against a replacement with the same inputs.
+    generation: str | None = None
     # True while the job is paused only because its expert was let go: set
     # when the archive pauses a running job, and re-hiring resumes exactly
     # the jobs carrying it. Any other pause or resume clears it, so one the

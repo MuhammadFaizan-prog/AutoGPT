@@ -38,20 +38,21 @@ from backend.util.exceptions import ConflictError, NotFoundError
     "state",
     ["active", "removed", "reinstalled", "paused", "expired", "paused_at_write"],
 )
-async def test_delayed_resume_checks_the_current_installation(tmp_path, mocker, state):
+async def test_delayed_resume_checks_the_current_installation(
+    tmp_path, mocker, monkeypatch, state
+):
     with sqlite_scheduler(tmp_path) as scheduler:
         args = graph_args().model_copy(update={"expert_id": "expert"})
         add_graph_job(scheduler, kwargs=args.model_dump(mode="json"))
         assert pause(scheduler)
         selected = stored(scheduler)
-        # The SQLite jobstore in this fixture contains no platform tables.
-        store = mocker.MagicMock()
-        store.jobs_t.schema = None
-        connection = store.engine.begin.return_value.__enter__.return_value
+        # The platform rows are separate from this real SQLite jobstore.
+        monkeypatch.setenv("DIRECT_URL", "postgresql://db/platform?schema=tenant")
+        engine = mocker.patch("backend.data.expert_workflow_lock.create_engine")
+        connection = engine.return_value.begin.return_value.__enter__.return_value
         connection.execute.return_value.first.return_value = (
             None if state == "paused_at_write" else ("install",)
         )
-        mocker.patch.object(scheduler, "_execution_jobstore", store, create=True)
         guard = mocker.MagicMock()
         guard.__aenter__.return_value.refresh = mocker.AsyncMock(
             return_value=state != "expired"
@@ -73,6 +74,8 @@ async def test_delayed_resume_checks_the_current_installation(tmp_path, mocker, 
         if state == "active":
             assert await scheduler._resume_expert_schedule(USER, "install", selected)
             assert stored(scheduler).next_run_time
+            assert engine.call_args.args[0] == "postgresql://db/platform"
+            assert "tenant." in str(connection.execute.call_args.args[0])
         else:
             with pytest.raises(ConflictError):
                 await scheduler._resume_expert_schedule(USER, "install", selected)
@@ -83,6 +86,7 @@ async def test_delayed_resume_checks_the_current_installation(tmp_path, mocker, 
     "change",
     [
         {"expert_id": "other"},
+        {"generation": "new"},
         {"input_data": {"count": 2}},
         {"input_credentials": {}, "graph_version": 2},
     ],
@@ -295,3 +299,18 @@ def test_a_create_sent_again_after_the_archive_paused_it_gets_that_schedule(
         )
 
         assert replayed.id == schedule_id and replayed.paused_by_expert_archive
+
+
+def test_resume_after_browser_round_trip_keeps_numeric_inputs_but_rejects_booleans(
+    tmp_path,
+):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        args = graph_args().model_copy(update={"input_data": {"values": [1.0]}})
+        add_graph_job(scheduler, kwargs=args.model_dump(mode="json"))
+        assert pause(scheduler)
+        selected = stored(scheduler)
+        changed = selected.model_copy(update={"input_data": {"values": [True]}})
+        with pytest.raises(NotFoundError):
+            scheduler._resume_schedule(selected.id, USER, expected_graph=changed)
+        displayed = selected.model_copy(update={"input_data": {"values": [1]}})
+        assert scheduler._resume_schedule(selected.id, USER, expected_graph=displayed)

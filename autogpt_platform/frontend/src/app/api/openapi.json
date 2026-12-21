@@ -31259,6 +31259,10 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Id"
           },
+          "generation": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Generation"
+          },
           "paused_by_expert_archive": {
             "type": "boolean",
             "title": "Paused By Expert Archive",

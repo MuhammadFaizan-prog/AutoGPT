@@ -2731,18 +2731,20 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         # job that a removal retry might otherwise delete.
         if not await lock.refresh():
             raise ConflictError("Workflow removal lost its lock. Please retry.")
-        if row.scheduleId:
-            await scheduling.delete_workflow_schedule(
-                row.scheduleId, user_id, expert_id
-            )
-        # Fence the unlink against a successor even if our Redis lease lapses
-        # after the final ownership check. No scheduler RPC runs in this tx.
+        # Lock the installation before deleting its cadence. A successor
+        # cannot resume it in the gap between deletion and unlinking.
         async with transaction() as tx:
-            await tx.query_raw(
-                'SELECT id FROM "ExpertWorkflow" WHERE id = $1 FOR UPDATE', row.id
+            await query_raw_with_schema(
+                'SELECT id FROM {schema_prefix}"ExpertWorkflow" WHERE id = $1 FOR UPDATE',
+                row.id,
+                client=tx,
             )
             if not await lock.refresh():
                 raise ConflictError("Workflow removal lost its lock. Please retry.")
+            if row.scheduleId:
+                await scheduling.delete_workflow_schedule(
+                    row.scheduleId, user_id, expert_id
+                )
             await tx.expertworkflow.delete(where={"id": row.id})
     return stopped
 

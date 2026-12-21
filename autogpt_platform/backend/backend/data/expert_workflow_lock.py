@@ -5,8 +5,8 @@ import contextlib
 from collections.abc import AsyncIterator, Iterator
 from uuid import uuid4
 
-from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
-from sqlalchemy import column, select, table
+from sqlalchemy import column, create_engine, select, table
+from sqlalchemy.pool import NullPool
 
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
@@ -48,15 +48,14 @@ async def workflow_trigger_lock(
 
 @contextlib.contextmanager
 def active_installation(
-    store: SQLAlchemyJobStore, user_id: str, expert_id: str, workflow_id: str
+    url: str, schema: str, user_id: str, expert_id: str, workflow_id: str
 ) -> Iterator[None]:
     """Keep the pause and installation checks valid through the local job write.
 
-    The execution store is in the platform database. A pause or archive writes
-    the expert row and removal locks the installation before unlinking it. None
-    of those database stops should depend on Redis being available to pause.
+    Use an independent platform connection. The jobstore can be a throwaway
+    SQLite database and its pool must remain available for the actual resume.
+    Pausing and archiving the expert do not require a Redis lease.
     """
-    schema = store.jobs_t.schema
     expert = table(
         "Expert",
         column("id"),
@@ -82,7 +81,12 @@ def active_installation(
         )
         .with_for_update(read=True)
     )
-    with store.engine.begin() as connection:
+    engine = create_engine(
+        url,
+        poolclass=NullPool,
+        connect_args={"connect_timeout": 5, "options": "-c lock_timeout=5000"},
+    )
+    with engine.begin() as connection:
         if connection.execute(statement).first() is None:
             raise ConflictError("This workflow is no longer active on the expert.")
         yield

@@ -149,6 +149,7 @@ async def test_remove_workflow_stops_the_triggers_the_expert_made_itself(
             )
             with pytest.raises(ConflictError):
                 await experts_db.remove_workflow("owner-1", "expert-1", "workflow-1")
+            scheduler.delete_schedule.assert_not_awaited()
             scheduler.pause_schedule.assert_awaited_once_with(
                 "self-made", user_id="owner-1"
             )

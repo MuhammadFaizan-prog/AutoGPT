@@ -2880,6 +2880,7 @@ _SCHEDULE_KEY_TAKEN = (
 # The archive's mark and the skipped-runs notice are state, set later like
 # ``next_run_time``.
 _GRAPH_CREATE_FIELDS = set(GraphExecutionJobArgs.model_fields) - {
+    "generation",
     "paused_by_expert_archive",
     "runs_skipped",
 }
@@ -2892,6 +2893,21 @@ def _as_json(args: dict[str, Any]) -> str:
     Python ``True == 1``, so a request sending ``1`` where the schedule holds
     ``true`` would match it."""
     return json.dumps(args, sort_keys=True)
+
+
+def _selection_json(args: dict[str, Any]) -> str:
+    """A browser sends 1.0 back as 1. Keep booleans distinct from numbers."""
+
+    def normalize(value: Any) -> Any:
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, dict):
+            return {key: normalize(v) for key, v in value.items()}
+        if isinstance(value, list):
+            return [normalize(v) for v in value]
+        return value
+
+    return _as_json(normalize(args))
 
 
 def _fires_alike(stored: BaseTrigger, built: BaseTrigger) -> bool:
@@ -3801,6 +3817,7 @@ class Scheduler(AppService):
         user_timezone = _resolve_timezone(user_timezone, user_id)
         trigger = _build_trigger(cron=cron, run_at=None, user_timezone=user_timezone)
         job_args = GraphExecutionJobArgs(
+            generation=str(uuid.uuid4()) if expert_id else None,
             schedule_id=schedule_id or str(uuid.uuid4()),
             user_id=user_id,
             graph_id=graph_id,
@@ -4315,10 +4332,11 @@ class Scheduler(AppService):
                 or not await lock.refresh()
             ):
                 raise ConflictError("This workflow is no longer active on the expert.")
-            # Acquire the reentrant jobstore lock before borrowing a platform
-            # connection so concurrent resumes cannot exhaust the pool.
-            with self._jobstore_locked(), active_installation(
-                self._execution_jobstore, user_id, expected_graph.expert_id, workflow_id
+            # The scheduler may use a different store for jobs than for
+            # platform data. Always lock the platform installation.
+            schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
+            with active_installation(
+                url, schema, user_id, expected_graph.expert_id, workflow_id
             ):
                 return self._resume_schedule(
                     expected_graph.id, user_id, expected_graph=expected_graph
@@ -4361,10 +4379,12 @@ class Scheduler(AppService):
                 # A deleted schedule's id can be reused, even by the same owner.
                 # Compare the selected workflow under the write lock, ignoring
                 # state that a pause, resume or skipped run changes.
-                fields = _GRAPH_CREATE_FIELDS | {"id", "name", "timezone"}
-                if not isinstance(info, GraphExecutionJobInfo) or _as_json(
+                fields = _GRAPH_CREATE_FIELDS | {"id", "name", "timezone", "generation"}
+                if not isinstance(info, GraphExecutionJobInfo) or _selection_json(
                     info.model_dump(mode="json", include=fields)
-                ) != _as_json(expected_graph.model_dump(mode="json", include=fields)):
+                ) != _selection_json(
+                    expected_graph.model_dump(mode="json", include=fields)
+                ):
                     raise NotFoundError(f"Workflow schedule #{schedule_id} changed.")
             if job.next_run_time is not None:
                 return False
