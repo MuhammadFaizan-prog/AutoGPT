@@ -197,6 +197,7 @@ it(
           session_id: TEST_SESSION_ID,
           status: "failed",
           cancelled: true,
+          turn_id: "stopped-turn",
         },
       }),
     );
@@ -222,14 +223,74 @@ it(
     await notifySaved("another-session");
     expect(reread).not.toHaveBeenCalled();
     await notifySaved(TEST_SESSION_ID);
-    await act(async () => {
+    expect(reread).toHaveBeenCalled();
+    act(() => {
+      reread.mockClear();
       window.dispatchEvent(new Event("focus"));
+      expect(reread).not.toHaveBeenCalled();
     });
-    expect(reread).toHaveBeenCalledTimes(1);
     await waitFor(
       () => expect(transcript()).toEqual([...before, "assistant: Mik"]),
       SETTLED,
     );
+  },
+);
+
+it(
+  "keeps retrying a newer Stop after an older save hint arrives",
+  TEST_TIMEOUT,
+  async () => {
+    const socket = await openChat();
+    const reread = vi
+      .spyOn(getTurnRuntime(TEST_SESSION_ID), "rereadIfIdle")
+      .mockImplementation(() => {});
+    function notify(data: Record<string, unknown>) {
+      socket.receive({
+        method: "notification",
+        data: { session_id: TEST_SESSION_ID, ...data },
+      });
+    }
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          cancelled: true,
+          turn_id: "new",
+        });
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "old",
+        });
+      });
+      reread.mockClear();
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(reread).toHaveBeenCalledTimes(1);
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(reread).toHaveBeenCalledTimes(2);
+      act(() => {
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "new",
+        });
+      });
+      reread.mockClear();
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(reread).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      reread.mockRestore();
+    }
   },
 );
 
@@ -248,6 +309,7 @@ it(
           session_id: TEST_SESSION_ID,
           status: "failed",
           cancelled: true,
+          turn_id: "stopped-turn",
         },
       }),
     );
@@ -256,10 +318,11 @@ it(
     store("assistant", "Mik");
     store("assistant", CANCELLED_MARKER);
     const reread = vi.spyOn(getTurnRuntime(TEST_SESSION_ID), "rereadIfIdle");
-    await act(async () => {
+    act(() => {
+      reread.mockClear();
       window.dispatchEvent(new Event("focus"));
+      expect(reread).toHaveBeenCalledTimes(1);
     });
-    expect(reread).toHaveBeenCalledTimes(1);
     await waitFor(
       () => expect(transcript()).toEqual([...before, "assistant: Mik"]),
       SETTLED,

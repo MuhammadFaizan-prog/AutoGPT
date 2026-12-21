@@ -18,26 +18,45 @@ export function useRereadOnTurnEnd(runtime: TurnRuntime | null) {
   useEffect(() => {
     if (!runtime) return;
     const chat = runtime;
-    // Stop can finish before the last DB write. If the separate saved
-    // notification is lost, read once more for a tab that stays open and
-    // on return to this tab until a saved event or another turn supersedes it.
+    // Stop can finish before the DB write. Back off after the first read,
+    // keeping a focus fallback if the saved notification never arrives.
+    let pendingTurn: string | undefined;
     let followUp: number | undefined;
     function reread() {
       chat.rereadIfIdle();
     }
+    function retry(index: number) {
+      const delay = [10_000, 30_000, 60_000, 120_000, 300_000][index];
+      if (!delay) return;
+      followUp = window.setTimeout(() => {
+        retry(index + 1);
+        reread();
+      }, delay);
+    }
     function clearFollowUp() {
+      pendingTurn = undefined;
       window.clearTimeout(followUp);
       window.removeEventListener("focus", reread);
     }
     function onNotification(notification: WebSocketNotification) {
       if (!needsReread(notification, chat.sessionId)) return;
-      clearFollowUp();
-      if (
-        notification.type === "copilot_completion" &&
-        notification.cancelled === true
+      if (notification.type === "copilot_completion") {
+        clearFollowUp();
+        if (notification.cancelled === true) {
+          pendingTurn =
+            typeof notification.turn_id === "string"
+              ? notification.turn_id
+              : undefined;
+          retry(0);
+          window.addEventListener("focus", reread);
+        }
+      } else if (
+        notification.type === "copilot_refresh" &&
+        pendingTurn &&
+        notification.turn_id === pendingTurn
       ) {
-        followUp = window.setTimeout(reread, 10_000);
-        window.addEventListener("focus", reread);
+        // A delayed hint from a prior turn must not disarm a newer Stop.
+        clearFollowUp();
       }
       reread();
     }

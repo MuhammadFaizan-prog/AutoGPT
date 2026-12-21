@@ -456,6 +456,7 @@ async def test_the_completion_notice_says_whether_the_person_stopped_the_turn(
 
     event = stream_registry._notification_bus.publish.await_args.args[0]
     assert event.payload.cancelled is cancelled
+    assert event.payload.turn_id == "turn-1"
 
 
 @pytest.mark.asyncio

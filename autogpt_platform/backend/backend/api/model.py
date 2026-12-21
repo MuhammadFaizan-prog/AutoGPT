@@ -156,6 +156,7 @@ class OnboardingNotificationPayload(NotificationPayload):
 
 class CopilotCompletionPayload(NotificationPayload):
     session_id: str
+    turn_id: str | None = None
     status: Literal["completed", "failed"]
     # The person pressed Stop; the turn still reads as failed.
     cancelled: bool = False

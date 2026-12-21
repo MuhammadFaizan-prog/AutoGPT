@@ -1335,6 +1335,7 @@ async def mark_session_completed(
                             type="copilot_completion",
                             event="session_completed",
                             session_id=session_id,
+                            turn_id=parsed.turn_id or turn_id or None,
                             status=status,
                             cancelled=error_message == CANCELLED_MESSAGE,
                             turn_origin=turn_origin,
