@@ -638,12 +638,15 @@ async def grant_to_box(sandbox_id: str, grants: Mapping[str, str]) -> None:
         )
 
 
-async def grant_scoped_github_to_box(sandbox_id: str, credential_id: str) -> bool:
+async def grant_scoped_github_to_box(
+    sandbox_id: str, credential_id: str
+) -> bool | None:
     """Allow a scope hint to make the first grant or renew an existing one.
 
     Reused boxes may still have processes using older placeholders. Only an
     explicit account pick may add another account based on requested scopes.
     Check and add atomically so simultaneous first grants cannot both win.
+    False means a different account needs consent. None means retry later.
     """
     script = (
         'if redis.call("exists", KEYS[1]) == 1 and '
@@ -659,7 +662,7 @@ async def grant_scoped_github_to_box(sandbox_id: str, credential_id: str) -> boo
         )
     except Exception:
         logger.warning("Could not verify the sandbox GitHub grant")
-        return False
+        return None
 
 
 async def renew_box_grants(sandbox_id: str) -> None:

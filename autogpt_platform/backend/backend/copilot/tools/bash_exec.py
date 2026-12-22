@@ -42,7 +42,10 @@ from backend.copilot.context import (
     looks_like_sdk_tool_result_path,
     sdk_tool_result_redirect_hint,
 )
-from backend.copilot.credential_selection import selected_credentials
+from backend.copilot.credential_selection import (
+    CredentialSelectionUnavailable,
+    selected_credentials,
+)
 from backend.copilot.gate.executed_files import run_targets
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shell_write import workspace_write_target
@@ -391,8 +394,8 @@ class BashExecTool(BaseTool):
         # Injected token values, redacted from the output (see
         # _build_completion_response).  Placeholders are not secret.
         secret_values: list[str] = []
+        github_notice = ""
         if user_id is not None:
-            selected = await selected_credentials(session_id)
             # An expert's box gets only what the expert was granted.
             allowed_ids = await expert_allowed_ids(
                 user_id, owner.id if owner is not None and owner.is_expert else None
@@ -404,8 +407,21 @@ class BashExecTool(BaseTool):
             # pinned, enforced by the swap service, is what holds.
             providers = allowed_providers(get_current_permissions())
             github_allowed = providers is None or "github" in providers
-            github_id = selected.get("github")
             scopes = (required_scopes or {}).get("github")
+            try:
+                # A scope-based retry must not switch accounts just because
+                # the connection card's selection could not be read.
+                selected = await selected_credentials(
+                    session_id,
+                    require_read_for="github" if scopes and github_allowed else None,
+                )
+            except CredentialSelectionUnavailable:
+                return ErrorResponse(
+                    message="The selected GitHub account is temporarily unavailable. The command did not run. Please retry.",
+                    error="credential_selection_unavailable",
+                    session_id=session_id,
+                )
+            github_id = selected.get("github")
             proxied = proxy_address() is not None
             if proxied:
                 grants = await placeholder_grants(
@@ -432,10 +448,25 @@ class BashExecTool(BaseTool):
                         sandbox.sandbox_id,
                         exc_info=True,
                     )
-                if scoped_id and await grant_scoped_github_to_box(
-                    sandbox.sandbox_id, scoped_id
-                ):
-                    grants["github"] = scoped_id
+                if scoped_id:
+                    grant = await grant_scoped_github_to_box(
+                        sandbox.sandbox_id, scoped_id
+                    )
+                    if grant:
+                        grants["github"] = scoped_id
+                    elif grant is None:
+                        github_notice = (
+                            "GitHub access was temporarily unavailable. "
+                            "Check the command result before retrying."
+                        )
+                    else:
+                        # An existing grant can belong to another account.
+                        # Never silently run a write under that identity.
+                        github_notice = (
+                            "This sandbox already has a different GitHub account. "
+                            "Ask the user to choose the GitHub account for this "
+                            "chat on the connection card before using GitHub."
+                        )
                 envs.update(placeholder_env(grants))
                 if scopes:
                     github_id = grants.get("github")
@@ -498,7 +529,10 @@ class BashExecTool(BaseTool):
                 error="e2b_execution_error",
                 session_id=session_id,
             ).from_outside(str(exc))
-        return _run_response(run, timeout, secret_values, session_id)
+        response = _run_response(run, timeout, secret_values, session_id)
+        if github_notice and response.exit_code != 0:
+            response.message += f" If this command needs GitHub access: {github_notice}"
+        return response
 
 
 class _E2BRun(BaseModel):
