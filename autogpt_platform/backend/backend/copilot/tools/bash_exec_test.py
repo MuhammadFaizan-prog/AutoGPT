@@ -372,17 +372,30 @@ class TestBashExecE2BTokenInjection:
             patch.object(
                 credential_selection, "turn_credential_pins", return_value=pins
             ),
-            patch(f"{module}.proxy_address", return_value="proxy" if proxy else None),
+            patch(f"{module}.box_pinned", AsyncMock(return_value=proxy)),
             patch(
-                (
-                    f"{module}.placeholder_grants"
-                    if proxy
-                    else f"{module}.get_integration_env_vars"
-                ),
-                new=AsyncMock(return_value={}),
-            ) as resolve,
+                f"{module}.placeholder_grants", new=AsyncMock(return_value={})
+            ) as grants,
+            patch(
+                f"{module}.leased_integration_env_vars",
+                side_effect=lambda *_args, **_kwargs: _lease_env({}),
+            ) as leased,
             patch(f"{module}.grant_to_box", new=AsyncMock()),
+            patch(
+                f"{module}.get_github_user_git_identity",
+                new=AsyncMock(return_value=None),
+            ),
         ):
+            # Which picks reached the account lookup: the placeholder grants
+            # behind the proxy, the leased tokens without it.
+            def picks():
+                if proxy:
+                    return grants.await_args.args[2]
+                return leased.call_args.args[3]
+
+            def resolved() -> bool:
+                return (grants if proxy else leased).called
+
             tool = _make_tool()
             args = (
                 sandbox,
@@ -395,15 +408,15 @@ class TestBashExecE2BTokenInjection:
             result = await tool._execute_on_e2b(*args)
             if pinned:
                 assert isinstance(result, BashExecResponse)
-                assert resolve.await_args.args[2] == {"github": "pinned"}
+                assert picks() == {"github": "pinned"}
             else:
                 assert isinstance(result, ErrorResponse)
                 assert "temporarily unavailable" in result.message
-                resolve.assert_not_awaited()
+                assert not resolved()
                 sandbox.commands.run.assert_not_called()
                 retry = await tool._execute_on_e2b(*args)
                 assert isinstance(retry, BashExecResponse)
-                assert resolve.await_args.args[2] == {"github": "personal"}
+                assert picks() == {"github": "personal"}
 
     @pytest.mark.asyncio(loop_scope="session")
     @pytest.mark.parametrize(
@@ -434,7 +447,7 @@ class TestBashExecE2BTokenInjection:
             patch(
                 f"{module}.selected_credentials", new=AsyncMock(return_value=selected)
             ),
-            patch(f"{module}.proxy_address", return_value="proxy"),
+            patch(f"{module}.box_pinned", AsyncMock(return_value=True)),
             patch(
                 f"{module}.placeholder_grants",
                 new=AsyncMock(return_value={"github": "work"}),
@@ -467,7 +480,9 @@ class TestBashExecE2BTokenInjection:
         await redis.aclose()
         env = sandbox.commands.run.call_args[1]["envs"]
         if allowed:
-            identity.assert_awaited_once_with(_USER, "work", allowed_ids=None)
+            identity.assert_awaited_once_with(
+                _USER, "work", allowed_ids=None, access_token=None
+            )
             assert env["GH_TOKEN"] == "hsurr:github:work"
         else:
             identity.assert_not_awaited()
@@ -481,7 +496,7 @@ class TestBashExecE2BTokenInjection:
         module = "backend.copilot.tools.bash_exec"
         with (
             patch(f"{module}.selected_credentials", new=AsyncMock(return_value={})),
-            patch(f"{module}.proxy_address", return_value="proxy" if proxy else None),
+            patch(f"{module}.box_pinned", AsyncMock(return_value=proxy)),
             patch(
                 f"{module}.placeholder_grants",
                 new=AsyncMock(return_value={"github": "work"}),
@@ -491,16 +506,12 @@ class TestBashExecE2BTokenInjection:
                 f"{module}.grant_scoped_github_to_box", new=AsyncMock(return_value=True)
             ),
             patch(
-                f"{module}.get_integration_env_vars",
-                new=AsyncMock(return_value={"GH_TOKEN": "token"}),
+                f"{module}.leased_integration_env_vars",
+                side_effect=lambda *_args, **_kwargs: _lease_env({"GH_TOKEN": "token"}),
             ) as get_env,
             patch(
-                f"{module}.github_git_identity_for_token",
-                new=AsyncMock(return_value={"GIT_AUTHOR_NAME": "Work"}),
-            ) as profile,
-            patch(
                 f"{module}.get_github_user_git_identity",
-                new=AsyncMock(return_value=None),
+                new=AsyncMock(return_value={"GIT_AUTHOR_NAME": "Work"}),
             ) as identity,
         ):
             await _make_tool()._execute_on_e2b(
@@ -512,15 +523,46 @@ class TestBashExecE2BTokenInjection:
                 required_scopes={"github": scopes},
             )
         if proxy:
-            identity.assert_awaited_once_with(_USER, "work", allowed_ids=None)
-            profile.assert_not_awaited()
-            get_env.assert_not_awaited()
-        else:
-            profile.assert_awaited_once_with(_USER, "token")
-            identity.assert_not_awaited()
-            get_env.assert_awaited_once_with(
-                _USER, {"github": scopes}, {}, None, allowed_ids=None
+            # The granted account, looked up by its id.
+            identity.assert_awaited_once_with(
+                _USER, "work", allowed_ids=None, access_token=None
             )
+            get_env.assert_not_called()
+        else:
+            # The exact leased token the command got, never a second pick.
+            identity.assert_awaited_once_with(
+                _USER, None, allowed_ids=None, access_token="token"
+            )
+            get_env.assert_called_once_with(
+                _USER, [], {"github": scopes}, {}, None, allowed_ids=None
+            )
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_scoped_direct_command_without_a_token_gets_no_identity(self):
+        """No leased token for a scoped command: no second lookup for an author."""
+        module = "backend.copilot.tools.bash_exec"
+        with (
+            patch(f"{module}.selected_credentials", new=AsyncMock(return_value={})),
+            patch(
+                f"{module}.leased_integration_env_vars",
+                side_effect=lambda *_args, **_kwargs: _lease_env({}),
+            ),
+            patch(
+                f"{module}.get_github_user_git_identity",
+                new=AsyncMock(return_value={"GIT_AUTHOR_NAME": "Other"}),
+            ) as identity,
+        ):
+            sandbox = _make_sandbox(stdout="ok")
+            await _make_tool()._execute_on_e2b(
+                sandbox,
+                "git status",
+                10,
+                "session",
+                _USER,
+                required_scopes={"github": frozenset({"repo"})},
+            )
+        identity.assert_not_awaited()
+        assert "GIT_AUTHOR_NAME" not in sandbox.commands.run.call_args[1]["envs"]
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_token_injected_when_user_id_set(self):

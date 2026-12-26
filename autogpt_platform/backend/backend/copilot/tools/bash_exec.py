@@ -45,16 +45,11 @@ from backend.copilot.context import (
     looks_like_sdk_tool_result_path,
     sdk_tool_result_redirect_hint,
 )
-<<<<<<< HEAD
-from backend.copilot.credential_selection import selected_credentials
-from backend.copilot.gate.executed_files import RunFiles
-=======
 from backend.copilot.credential_selection import (
     CredentialSelectionUnavailable,
     selected_credentials,
 )
-from backend.copilot.gate.executed_files import run_targets
->>>>>>> pr-18428
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.run_files import all_that_fit, read_run_files
 from backend.copilot.gate.shell_write import workspace_write_target
@@ -63,12 +58,7 @@ from backend.copilot.integration_creds import (
     connections_kept_from_the_shell,
     expert_allowed_ids,
     get_github_user_git_identity,
-<<<<<<< HEAD
-=======
-    get_integration_env_vars,
-    github_git_identity_for_token,
     grant_scoped_github_to_box,
->>>>>>> pr-18428
     grant_to_box,
     leased_integration_env_vars,
     placeholder_env,
@@ -430,7 +420,6 @@ class BashExecTool(BaseTool):
         # The turn stops following a tool after the hung-tool cap and pauses
         # the box, so a longer timeout only keeps an unwatched box billing.
         timeout = min(max(timeout, 1), HUNG_TOOL_CAP_SECONDS - _HUNG_CAP_MARGIN_SECONDS)
-<<<<<<< HEAD
         envs: dict[str, str] = {"PATH": E2B_PATH}
         credential_leases: list[CredentialLease] = []
         async with AsyncExitStack() as stack:
@@ -441,53 +430,12 @@ class BashExecTool(BaseTool):
             # Whether the accounts below were prepared for a pinned box; None
             # when none were.
             prepared_pinned: bool | None = None
+            github_notice = ""
             if user_id is not None:
-                selected = await selected_credentials(session_id)
-                # An expert's box gets only what the expert was granted.
                 allowed_ids = await expert_allowed_ids(
-=======
-        envs: dict[str, str] = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        }
-        # Injected token values, redacted from the output (see
-        # _build_completion_response).  Placeholders are not secret.
-        secret_values: list[str] = []
-        github_notice = ""
-        if user_id is not None:
-            # An expert's box gets only what the expert was granted.
-            allowed_ids = await expert_allowed_ids(
-                user_id, owner.id if owner is not None and owner.is_expert else None
-            )
-            # The run's ceiling on connected accounts.  Without the proxy,
-            # leaving a provider's token out is what keeps it from the box.
-            # Behind it, a provider outside the ceiling gets no grant (and so
-            # empty variables); the ceiling recorded when the box's egress was
-            # pinned, enforced by the swap service, is what holds.
-            providers = allowed_providers(get_current_permissions())
-            github_allowed = providers is None or "github" in providers
-            scopes = (required_scopes or {}).get("github")
-            try:
-                # A scope-based retry must not switch accounts just because
-                # the connection card's selection could not be read.
-                selected = await selected_credentials(
-                    session_id,
-                    require_read_for="github" if scopes and github_allowed else None,
-                )
-            except CredentialSelectionUnavailable:
-                return ErrorResponse(
-                    message="The selected GitHub account is temporarily unavailable. The command did not run. Please retry.",
-                    error="credential_selection_unavailable",
-                    session_id=session_id,
-                )
-            github_id = selected.get("github")
-            proxied = proxy_address() is not None
-            if proxied:
-                grants = await placeholder_grants(
->>>>>>> pr-18428
                     user_id,
                     owner.id if owner is not None and owner.is_expert else None,
                 )
-<<<<<<< HEAD
                 # The run's ceiling on connected accounts.  Without the proxy,
                 # leaving a provider's token out is what keeps it from the box.
                 # Behind it, a provider outside the ceiling gets no grant (and
@@ -495,6 +443,27 @@ class BashExecTool(BaseTool):
                 # egress was pinned, enforced by the swap service, is what
                 # holds.
                 providers = allowed_providers(get_current_permissions())
+                github_allowed = providers is None or "github" in providers
+                scopes = (required_scopes or {}).get("github")
+                try:
+                    # A scope-based retry must not switch accounts just because
+                    # the connection card's selection could not be read.
+                    selected = await selected_credentials(
+                        session_id,
+                        require_read_for=(
+                            "github" if scopes and github_allowed else None
+                        ),
+                    )
+                except CredentialSelectionUnavailable:
+                    return ErrorResponse(
+                        message=(
+                            "The selected GitHub account is temporarily "
+                            "unavailable. The command did not run. Please retry."
+                        ),
+                        error="credential_selection_unavailable",
+                        session_id=session_id,
+                    )
+                github_id = selected.get("github")
                 github_token: str | None = None
                 # What this box was pinned to at its create or reconnect,
                 # never the setting or the user's flag read again: a
@@ -509,6 +478,11 @@ class BashExecTool(BaseTool):
                         providers,
                         allowed_ids=allowed_ids,
                     )
+                    # A scope hint can rank another account first, but it is
+                    # not a user choice. Keep it out of the additive grant path.
+                    scoped_id = (
+                        grants.pop("github", None) if scopes and not github_id else None
+                    )
                     try:
                         # Before the command runs: its placeholders resolve
                         # only for credentials granted to this box.
@@ -521,7 +495,30 @@ class BashExecTool(BaseTool):
                             sandbox.sandbox_id,
                             exc_info=True,
                         )
+                    if scoped_id:
+                        grant = await grant_scoped_github_to_box(
+                            sandbox.sandbox_id, scoped_id
+                        )
+                        if grant:
+                            grants["github"] = scoped_id
+                        elif grant is None:
+                            github_notice = (
+                                "GitHub access was temporarily unavailable. "
+                                "Check the command result before retrying."
+                            )
+                        else:
+                            # An existing grant can belong to another account.
+                            # Never silently run a write under that identity.
+                            github_notice = (
+                                "This sandbox already has a different GitHub "
+                                "account. Ask the user to choose the GitHub "
+                                "account for this chat on the connection card "
+                                "before using GitHub."
+                            )
                     envs.update(placeholder_env(grants))
+                    if scopes:
+                        # The author is the account the placeholder stands for.
+                        github_id = grants.get("github")
                 else:
                     # Each injected token stays leased while the command runs:
                     # losing access to it stops the command.
@@ -550,85 +547,19 @@ class BashExecTool(BaseTool):
                 # Nor for a team's expert whose shell gets no key, for GitHub or
                 # any other: the name would be on commits it can't push.
                 kept = await connections_kept_from_the_shell(prepared_pinned)
-                if (providers is None or "github" in providers) and not kept:
+                # For a scoped command, only the exact account it was given:
+                # a second lookup can fail or select a different account.
+                # Pinned, that is the granted id; direct, the leased token.
+                exact = github_token if not prepared_pinned else github_id
+                if github_allowed and not kept and (exact or not scopes):
                     git_identity = await get_github_user_git_identity(
                         user_id,
-                        selected.get("github"),
+                        github_id,
                         allowed_ids=allowed_ids,
                         access_token=github_token,
                     )
                     if git_identity:
                         envs.update(git_identity)
-=======
-                # A scope hint can rank another account first, but it is
-                # not a user choice. Keep it out of the additive grant path.
-                scoped_id = (
-                    grants.pop("github", None) if scopes and not github_id else None
-                )
-                try:
-                    # Before the command runs: its placeholders resolve only
-                    # for credentials granted to this box.
-                    await grant_to_box(sandbox.sandbox_id, grants)
-                except Exception:
-                    # The command still runs; its placeholders go out as they
-                    # are and fail at the provider, which is the safe side.
-                    logger.warning(
-                        "[E2B] Could not grant credentials to %.12s",
-                        sandbox.sandbox_id,
-                        exc_info=True,
-                    )
-                if scoped_id:
-                    grant = await grant_scoped_github_to_box(
-                        sandbox.sandbox_id, scoped_id
-                    )
-                    if grant:
-                        grants["github"] = scoped_id
-                    elif grant is None:
-                        github_notice = (
-                            "GitHub access was temporarily unavailable. "
-                            "Check the command result before retrying."
-                        )
-                    else:
-                        # An existing grant can belong to another account.
-                        # Never silently run a write under that identity.
-                        github_notice = (
-                            "This sandbox already has a different GitHub account. "
-                            "Ask the user to choose the GitHub account for this "
-                            "chat on the connection card before using GitHub."
-                        )
-                envs.update(placeholder_env(grants))
-                if scopes:
-                    github_id = grants.get("github")
-            else:
-                integration_env = await get_integration_env_vars(
-                    user_id,
-                    required_scopes,
-                    selected,
-                    providers,
-                    allowed_ids=allowed_ids,
-                )
-                secret_values = [v for v in integration_env.values() if v]
-                envs.update(integration_env)
-
-            # Set git author/committer identity from the user's GitHub profile
-            # so commits made in the sandbox are attributed correctly; not for
-            # a run whose ceiling leaves GitHub out, which may not use it.
-            if github_allowed:
-                git_identity = None
-                if scopes and not proxied:
-                    # Use the exact credential already chosen for the command.
-                    # A second lookup can fail or select a different account.
-                    if token := envs.get("GH_TOKEN"):
-                        git_identity = await github_git_identity_for_token(
-                            user_id, token
-                        )
-                elif github_id or not scopes:
-                    git_identity = await get_github_user_git_identity(
-                        user_id, github_id, allowed_ids=allowed_ids
-                    )
-                if git_identity:
-                    envs.update(git_identity)
->>>>>>> pr-18428
 
             # The box's running-time limit was armed when this turn connected;
             # E2B pauses the box at it, breaking the command's stream mid-run.
@@ -638,7 +569,6 @@ class BashExecTool(BaseTool):
                     chat_config.e2b_sandbox_timeout,
                     timeout + _SANDBOX_LIMIT_MARGIN_SECONDS,
                 ),
-<<<<<<< HEAD
                 owner,
             )
             # A reconnect from another turn sharing the box can pin or un-pin
@@ -684,23 +614,11 @@ class BashExecTool(BaseTool):
             response = _run_response(run, timeout, secret_values, session_id)
             if response.exit_code and kept:
                 response.message = f"{response.message.rstrip('.')}. {shell_note(kept)} If the command needed it, say so plainly."
+            if github_notice and response.exit_code != 0:
+                response.message += (
+                    f" If this command needs GitHub access: {github_notice}"
+                )
             return response
-=======
-                error="e2b_start_timeout",
-                session_id=session_id,
-            ).from_outside()
-        except Exception as exc:
-            logger.error("[E2B] bash_exec failed: %s", exc, exc_info=True)
-            return ErrorResponse(
-                message=f"E2B execution failed: {exc}",
-                error="e2b_execution_error",
-                session_id=session_id,
-            ).from_outside(str(exc))
-        response = _run_response(run, timeout, secret_values, session_id)
-        if github_notice and response.exit_code != 0:
-            response.message += f" If this command needs GitHub access: {github_notice}"
-        return response
->>>>>>> pr-18428
 
 
 class _E2BRun(BaseModel):

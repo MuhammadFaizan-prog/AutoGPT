@@ -25,13 +25,9 @@ import hashlib
 import logging
 import threading
 from collections.abc import Collection, Mapping
-<<<<<<< HEAD
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, NamedTuple, cast
-=======
-from typing import cast
 from weakref import WeakValueDictionary
->>>>>>> pr-18428
 
 import aiohttp
 from cachetools import TTLCache
@@ -174,26 +170,22 @@ _credential_id_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
 
-<<<<<<< HEAD
-# GitHub user identity caches, keyed (user_id, scope, credential_id,
+# GitHub account selections are keyed (user_id, scope, credential_id,
 # allowed_ids): a user with two GitHub accounts has two identities, and a chat
 # that picked one must not be served the other's. credential_id is None when
 # no account was picked, allowed_ids None outside an expert.
+# A selection only points to a single profile stored per (user, token digest),
+# shared by direct and proxied commands. A later selection of the same token
+# must not restart the profile's ten-minute TTL.
 # Declared here so invalidate_user_provider_cache() can reference them.
 _GH_IDENTITY_CACHE_TTL = 600.0  # 10 min — profile data rarely changes
 _IdentityKey = tuple[str, str | None, str | None, frozenset[str] | None]
-=======
-# Store a single profile per (user, token digest), shared by direct and
-# proxied commands. An account selection only points to that entry. A later
-# selection of the same token must not restart the profile's ten-minute TTL.
-_GH_IDENTITY_CACHE_TTL = 600.0  # 10 min — profile data rarely changes
-_IdentityKey = tuple[str, str | None, frozenset[str] | None]
+_ProfileKey = tuple[str, bytes]
 _gh_identity_accounts: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
 # A burst of scoped grants must not evict ordinary chat selections.
 _grant_profiles = _LockedTTLCache(maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL)
->>>>>>> pr-18428
 _gh_identity_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
@@ -228,7 +220,7 @@ def _identity_epoch(user_id: str, provider: str = "github") -> _Lookup:
         return _identity_epochs.setdefault((user_id, provider), _Lookup())
 
 
-def _cached_profile(key: tuple[str, bytes]) -> dict[str, str] | None:
+def _cached_profile(key: _ProfileKey) -> dict[str, str] | None:
     return _gh_identity_cache.get(key) or _direct_profiles.get(key)
 
 
@@ -371,30 +363,44 @@ async def get_provider_token(
     cache_key = _cache_key(
         user_id, provider, required_scopes, credential_id, allowed_ids
     )
-<<<<<<< HEAD
-    cached = acting_team_expert() is None
-    if cached and cache_key in _null_cache:
-        return None
-    if cached and (token := _token_cache.get(cache_key)):
-        return token
-    try:
-        found = await _find_token(
-            user_id, provider, required_scopes, credential_id, allowed_ids, lock
-        )
-    except ProviderTokenUnavailable:
-        # Not cached as "not connected": the next call should look again instead
-        # of being blocked for 60 s.
-        if strict:
-            raise
-        return None
-    if cached and found:
-        # A refresh publishes, and this process's own listener may evict the
-        # entry just written; the cost is one extra lookup, not a leak.
-        _token_cache[cache_key] = found.token
-        _credential_id_cache[cache_key] = found.credential_id
-    elif cached:
-        _null_cache[cache_key] = True
-    return found.token if found else None
+    team_expert = acting_team_expert() is not None
+    # Nothing is cached for a team's expert (see _CacheKey): one plain lookup.
+    # Otherwise a refresh can produce both a local hook and a delayed Redis
+    # event: allow a fresh read after each. Under continuous changes fail
+    # closed. Never publish a stale token, credential ID, or negative result.
+    for _ in range(1 if team_expert else 3):
+        epoch = None
+        if not team_expert:
+            with _identity_lock:
+                if cache_key in _null_cache:
+                    return None
+                if token := _token_cache.get(cache_key):
+                    return token
+                epoch = _identity_epoch(user_id, provider)
+        try:
+            found = await _find_token(
+                user_id, provider, required_scopes, credential_id, allowed_ids, lock
+            )
+        except ProviderTokenUnavailable:
+            # Not cached as "not connected": the next call should look again
+            # instead of being blocked for 60 s.
+            if strict:
+                raise
+            return None
+        if team_expert:
+            return found.token if found else None
+        with _identity_lock:
+            if _identity_epochs.get((user_id, provider)) is not epoch:
+                continue
+            if found:
+                _token_cache[cache_key] = found.token
+                _credential_id_cache[cache_key] = found.credential_id
+            else:
+                _null_cache[cache_key] = True
+            return found.token if found else None
+    if strict:
+        raise ProviderTokenUnavailable(provider)
+    return None
 
 
 class _FoundToken(NamedTuple):
@@ -403,46 +409,11 @@ class _FoundToken(NamedTuple):
 
 
 async def _find_token(
-=======
-
-    # A refresh can produce both a local hook and a delayed Redis event.
-    # Allow a fresh read after each. Under continuous changes fail closed.
-    # Never publish a stale token, credential ID, or negative result.
-    for _ in range(3):
-        with _identity_lock:
-            if cache_key in _null_cache:
-                return None
-            if cached := _token_cache.get(cache_key):
-                return cached
-            epoch = _identity_epoch(user_id, provider)
-        result = await _read_provider_token(
-            user_id, provider, required_scopes, credential_id, allowed_ids, strict, lock
-        )
-        with _identity_lock:
-            if _identity_epochs.get((user_id, provider)) is not epoch:
-                continue
-            if result is None:
-                return None
-            token, picked = result
-            if token is None or picked is None:
-                _null_cache[cache_key] = True
-            else:
-                _token_cache[cache_key] = token
-                _credential_id_cache[cache_key] = picked
-            return token
-    if strict:
-        raise ProviderTokenUnavailable(provider)
-    return None
-
-
-async def _read_provider_token(
->>>>>>> pr-18428
     user_id: str,
     provider: str,
     required_scopes: frozenset[str],
     credential_id: str | None,
     allowed_ids: frozenset[str] | None,
-<<<<<<< HEAD
     lock: bool = False,
 ) -> _FoundToken | None:
     """``get_provider_token``'s choice, looked up now, and which credential it is.
@@ -452,13 +423,6 @@ async def _read_provider_token(
             serves.
     """
     manager = turn_connections(_manager)
-=======
-    strict: bool,
-    lock: bool,
-) -> tuple[str | None, str | None] | None:
-    """Return the token and ID, (None, None) for absent, or None for unavailable."""
-    manager = _manager
->>>>>>> pr-18428
     try:
         creds_list = await manager.store.get_creds_by_provider(user_id, provider)
     except Exception as e:
@@ -526,7 +490,6 @@ async def _read_provider_token(
                 # preventing the LLM from receiving a non-functional token.
                 refresh_failed = True
                 continue
-<<<<<<< HEAD
             if token:
                 return _FoundToken(token, creds.id)
 
@@ -541,9 +504,6 @@ async def _read_provider_token(
             for c in creds_list
             if still is None or c.id in still or is_system_credential(c.id)
         ]
-=======
-            return token, creds.id
->>>>>>> pr-18428
 
     # Pass 2: fall back to an API key that hasn't expired (no refresh needed).
     for creds in creds_list:
@@ -551,25 +511,12 @@ async def _read_provider_token(
             api_key_creds = cast(APIKeyCredentials, creds)
             if api_key_creds.is_expired():
                 continue
-<<<<<<< HEAD
             if token := bare_token(api_key_creds):
                 return _FoundToken(token, creds.id)
 
     # A credential whose refresh failed (a transient network error, an event-loop
     # mismatch) is unknown, not "not connected".
     if refresh_failed:
-=======
-            token = api_key_creds.api_key.get_secret_value()
-            return token, creds.id
-
-    # Only cache "not connected" when the user truly has no credentials for this
-    # provider.  If we had OAuth credentials but refresh failed (e.g. transient
-    # network error, event-loop mismatch), do NOT cache the negative result —
-    # the next call should retry the refresh instead of being blocked for 60 s.
-    if not refresh_failed:
-        return None, None
-    if strict:
->>>>>>> pr-18428
         raise ProviderTokenUnavailable(provider)
     return None
 
@@ -669,9 +616,11 @@ async def get_provider_credential_id(
                 _token_cache.pop(cache_key, None)
                 continue
             if epoch is not None and _identity_epochs.get((user_id, provider)) is epoch:
+                # Point the scoped pick at the profile already cached for the
+                # same token, so the grant's Git author is that account's.
                 profile = _profile_key(user_id, token)
                 if _cached_profile(profile):
-                    selection = (user_id, picked, allowed_ids)
+                    selection: _IdentityKey = (user_id, _scope(), picked, allowed_ids)
                     _gh_identity_null_cache.pop(selection, None)
                     _grant_profiles[selection] = profile
             return picked
@@ -827,7 +776,13 @@ async def grant_scoped_github_to_box(
         redis = await get_redis_async()
         return bool(
             await redis.eval(
-                script, 1, _grant_key(sandbox_id, "github"), credential_id, _GRANT_TTL
+                script,
+                2,
+                _grant_key(sandbox_id, "github"),
+                _given_key(sandbox_id, "github"),
+                credential_id,
+                _GRANT_TTL,
+                _GIVEN_TTL,
             )
         )
     except Exception:
@@ -1036,31 +991,25 @@ async def get_github_user_git_identity(
 
     *credential_id* is the GitHub account the user picked in this chat, and
     *allowed_ids* an expert's grants, so the identity matches the token the
-    sandbox was given.
+    sandbox was given.  *access_token*, when the caller holds the exact token
+    the command got, is resolved as that token's account instead.
 
-    Results are cached for 10 minutes; "not connected" results are cached for
-    60 s (same as null-token cache).
+    Profiles are cached for 10 minutes per token; an account pick points at
+    the profile of the token it resolved to.  "Not connected" results are
+    cached for 60 s (same as null-token cache); a failed credential read is
+    not cached at all.
     """
-<<<<<<< HEAD
     allowed_ids = await _still_allowed(allowed_ids, False, "github")
+    if access_token:
+        # The caller holds the exact token the command got (a leased one): the
+        # author is that token's account, never a second lookup's pick.
+        return await github_git_identity_for_token(user_id, access_token)
     key: _IdentityKey = (
         user_id,
         _scope(),
         credential_id,
         allowed_ids,
     )
-    if key in _gh_identity_null_cache:
-        return None
-    if cached := _gh_identity_cache.get(key):
-        return cached
-
-    token = access_token or await get_provider_token(
-        user_id, "github", frozenset(), credential_id, allowed_ids=allowed_ids
-    )
-    if not token:
-        _gh_identity_null_cache[key] = True
-=======
-    key: _IdentityKey = (user_id, credential_id, allowed_ids)
     with _identity_lock:
         epoch = _identity_epoch(user_id)
         if key in _gh_identity_null_cache:
@@ -1080,7 +1029,6 @@ async def get_github_user_git_identity(
         )
     except ProviderTokenUnavailable:
         # A failed read says nothing about whether an account is connected.
->>>>>>> pr-18428
         return None
     with _identity_lock:
         if _identity_epochs.get((user_id, "github")) is not epoch:
@@ -1098,7 +1046,7 @@ async def get_github_user_git_identity(
     return await _profile_for_command(user_id, token, epoch, key)
 
 
-def _profile_key(user_id: str, token: str) -> tuple[str, bytes]:
+def _profile_key(user_id: str, token: str) -> _ProfileKey:
     return user_id, hashlib.sha256(token.encode()).digest()
 
 
