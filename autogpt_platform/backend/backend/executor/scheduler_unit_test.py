@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2253,11 +2254,24 @@ def test_add_graph_schedule_pins_expert_to_personal_tenancy():
         return_value=("personal-org", "personal-team")
     )
     call_count = 0
+    snapshots: list[tuple[str, str, str]] = []
+    locked: list[tuple[str, str]] = []
+
+    async def installed_workflows(user_id: str, expert_id: str, graph_id: str):
+        # Chat can schedule a graph the expert never installed: no snapshot
+        # before validation, none after, so no installation guard is needed.
+        snapshots.append((user_id, expert_id, graph_id))
+        return set()
+
+    @contextmanager
+    def creation_lock(user_id: str, expert_id: str):
+        locked.append((user_id, expert_id))
+        yield
 
     def fake_run_async(coro, *args, **kwargs):
         nonlocal call_count
         call_count += 1
-        if call_count == 1:
+        if call_count == 1 or coro.cr_code is installed_workflows.__code__:
             return asyncio.run(coro)
         coro.close()
         return None
@@ -2265,6 +2279,8 @@ def test_add_graph_schedule_pins_expert_to_personal_tenancy():
     with (
         patch(f"{_SCHEDULER_PATH}.experts_db", return_value=expert_store),
         patch(f"{_SCHEDULER_PATH}.run_async", side_effect=fake_run_async),
+        patch(f"{_SCHEDULER_PATH}._installed_workflows", new=installed_workflows),
+        patch(f"{_SCHEDULER_PATH}.workflow_creation_lock", new=creation_lock),
         patch.object(scheduler, "_persist_schedule", return_value=job) as persist,
     ):
         info = scheduler.add_graph_execution_schedule(
@@ -2283,6 +2299,8 @@ def test_add_graph_schedule_pins_expert_to_personal_tenancy():
     expert_store.resolve_private_expert_tenancy.assert_awaited_once_with(
         "owner-1", "expert-1"
     )
+    assert locked == [("owner-1", "expert-1")]
+    assert snapshots == [("owner-1", "expert-1", "graph-1")] * 2
     job_args = persist.call_args.kwargs["job_args"]
     assert job_args.organization_id == "personal-org"
     assert job_args.team_id == "personal-team"

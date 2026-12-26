@@ -35,6 +35,38 @@ describe("transformDates", () => {
     expect(item.created_at).toBeInstanceOf(Date);
   });
 
+  it("preserves timestamp-shaped schedule and workflow names for display and resume", () => {
+    const name = "2025-03-10T09:30:00Z";
+    const [schedule] = transformDates([
+      { name, agent_name: name, next_run_time: name },
+    ]);
+    expect(schedule.name).toBe(name);
+    expect(schedule.agent_name).toBe(name);
+    expect(schedule.next_run_time).toBeInstanceOf(Date);
+    expect(JSON.parse(JSON.stringify(schedule)).name).toBe(name);
+  });
+
+  it("keeps a schedule's input_credentials as sent so its resume matches", () => {
+    const title = "2024-03-10T09:30:00Z";
+    const [schedule] = transformDates<Record<string, unknown>[]>([
+      {
+        input_credentials: {
+          api: { id: "cred-1", provider: "github", type: "api_key", title },
+        },
+        next_run_time: title,
+      },
+    ]);
+    const credentials = schedule.input_credentials as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(credentials.api.title).toBe(title);
+    expect(schedule.next_run_time).toBeInstanceOf(Date);
+    expect(
+      JSON.parse(JSON.stringify(schedule)).input_credentials.api.title,
+    ).toBe(title);
+  });
+
   it("does not touch user graph inputs/outputs", () => {
     const payload = {
       id: "exec-1",
